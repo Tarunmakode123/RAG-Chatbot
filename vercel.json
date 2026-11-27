@@ -4,18 +4,22 @@
     "web": {
       "root": "web/",
       "framework": "nextjs"
-    }
-  },
-  "functions": {
-    "api/index.py": {
-      "maxDuration": 30,
-      "excludeFiles": "{tests,eval,web,.github,scripts,data/docs}/**"
+    },
+    "api": {
+      "entrypoint": "api/index.py",
+      "framework": "fastapi",
+      "functions": {
+        "api/index.py": {
+          "maxDuration": 30,
+          "excludeFiles": "{tests,eval,web,.github,scripts,data/docs}/**"
+        }
+      }
     }
   },
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "/api/index"
+      "destination": { "service": "api" }
     },
     {
       "source": "/((?!api/).*)",
