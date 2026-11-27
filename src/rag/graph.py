@@ -24,7 +24,7 @@ from src.rag.logging_utils import (
     sanitize_langsmith_payload,
 )
 from src.rag.models import ChatResponse, ChatTurn, RetrievedChunk, SourceCitation
-from src.rag.retriever import VectorRetriever, load_cached_retriever
+from src.rag.retriever import PineconeRetriever, load_cached_retriever
 
 if TYPE_CHECKING:
     from google import genai
@@ -63,17 +63,18 @@ def _attach_span_metadata(metadata: dict[str, Any]) -> None:
 def build_rag_graph(
     *,
     settings: Settings | None = None,
-    retriever: VectorRetriever | None = None,
+    retriever: PineconeRetriever | None = None,
     genai_client: genai.Client | None = None,
     enable_guardrails: bool = True,
 ) -> Any:
     """Compile the stateless LangGraph StateGraph for policy RAG."""
     cfg = settings or get_settings()
 
-    def _get_retriever() -> VectorRetriever:
+    def _get_retriever() -> PineconeRetriever:
         if retriever is not None:
             return retriever
-        return load_cached_retriever(str(cfg.index_path))
+        pc_key, pc_host = cfg.require_pinecone_config()
+        return load_cached_retriever(pc_key, pc_host, cfg.pinecone_namespace)
 
     @traceable(
         name="input_guardrail",
@@ -339,7 +340,7 @@ def run_pipeline(
     *,
     history: list[ChatTurn] | None = None,
     settings: Settings | None = None,
-    retriever: VectorRetriever | None = None,
+    retriever: PineconeRetriever | None = None,
     genai_client: genai.Client | None = None,
     enable_guardrails: bool = True,
 ) -> ChatResponse:

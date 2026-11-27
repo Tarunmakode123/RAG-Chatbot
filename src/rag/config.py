@@ -6,11 +6,11 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_PLACEHOLDER_PREFIXES = ("your-", "changeme", "placeholder")
+_PLACEHOLDER_PREFIXES = ("your-", "changeme", "placeholder", "https://your-")
 
 
 class Settings(BaseSettings):
-    """Runtime settings for ingestion, retrieval, LangGraph pipeline, and API."""
+    """Runtime settings for ingestion, Pinecone retrieval, LangGraph pipeline, and API."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -23,12 +23,16 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="", alias="GEMINI_MODEL")
     gemini_embed_model: str = Field(default="", alias="GEMINI_EMBED_MODEL")
 
+    # Pinecone Serverless Vector DB
+    pinecone_api_key: str = Field(default="", alias="PINECONE_API_KEY")
+    pinecone_index_host: str = Field(default="", alias="PINECONE_INDEX_HOST")
+    pinecone_namespace: str = Field(default="brightwave-policies", alias="PINECONE_NAMESPACE")
+
     # Ingestion & retrieval
     chunk_size: int = Field(default=800, alias="CHUNK_SIZE", ge=100, le=4000)
     chunk_overlap: int = Field(default=150, alias="CHUNK_OVERLAP", ge=0, le=2000)
     top_k: int = Field(default=4, alias="TOP_K", ge=1, le=20)
     similarity_threshold: float = Field(default=0.35, alias="SIMILARITY_THRESHOLD", ge=0.0, le=1.0)
-    index_path: Path = Field(default=Path("data/index.json"), alias="INDEX_PATH")
     docs_dir: Path = Field(default=Path("data/docs"), alias="DOCS_DIR")
 
     # Runtime, CORS & security
@@ -80,6 +84,21 @@ class Settings(BaseSettings):
                 "GEMINI_MODEL is not configured. Set it in .env or environment variables."
             )
         return self.gemini_model.strip()
+
+    def require_pinecone_config(self) -> tuple[str, str]:
+        """Return (PINECONE_API_KEY, normalized PINECONE_INDEX_HOST) or raise ValueError."""
+        if self._is_unset_or_placeholder(self.pinecone_api_key):
+            raise ValueError(
+                "PINECONE_API_KEY is not configured. Set it in .env or environment variables."
+            )
+        if self._is_unset_or_placeholder(self.pinecone_index_host):
+            raise ValueError(
+                "PINECONE_INDEX_HOST is not configured. Set it in .env or environment variables."
+            )
+        host = self.pinecone_index_host.strip().rstrip("/")
+        if not host.startswith("https://"):
+            host = f"https://{host}"
+        return self.pinecone_api_key.strip(), host
 
 
 @lru_cache(maxsize=1)

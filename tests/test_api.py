@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
 from fastapi.testclient import TestClient
 
 from api.index import create_app
 from src.rag.config import Settings
-from src.rag.models import IndexedChunk, IndexMetadata, VectorIndex
-from src.rag.retriever import VectorRetriever
+from src.rag.retriever import PineconeRetriever
 
 
 def _test_settings(**overrides: object) -> Settings:
@@ -19,6 +19,8 @@ def _test_settings(**overrides: object) -> Settings:
         "GOOGLE_API_KEY": "test-google-key",
         "GEMINI_MODEL": "test-gemini-model",
         "GEMINI_EMBED_MODEL": "test-embed-model",
+        "PINECONE_API_KEY": "pc-test-key",
+        "PINECONE_INDEX_HOST": "https://example-index.svc.pinecone.io",
         "SIMILARITY_THRESHOLD": 0.4,
         "ALLOWED_ORIGINS": "https://brightwave.vercel.app",
         "RATE_LIMIT_PER_MINUTE": 5,
@@ -29,28 +31,34 @@ def _test_settings(**overrides: object) -> Settings:
     return Settings(**defaults)  # type: ignore[arg-type]
 
 
-def _test_retriever() -> VectorRetriever:
-    return VectorRetriever(
-        VectorIndex(
-            metadata=IndexMetadata(
-                embed_model="test-embed",
-                chunk_size=800,
-                chunk_overlap=150,
-                total_chunks=1,
-                source_files=["Brightwave_HR_Policy_Handbook.pdf"],
-                created_at="2026-01-01T00:00:00Z",
-            ),
-            chunks=[
-                IndexedChunk(
-                    chunk_id="Brightwave_HR_Policy_Handbook.pdf::p2::c0",
-                    source_file="Brightwave_HR_Policy_Handbook.pdf",
-                    page=2,
-                    chunk_index=0,
-                    text="Employees receive 20 days of annual leave.",
-                    embedding=[1.0, 0.0],
-                )
-            ],
+def _test_retriever() -> PineconeRetriever:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/describe_index_stats":
+            return httpx.Response(
+                200,
+                json={"namespaces": {"brightwave-policies": {"vectorCount": 1}}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "matches": [
+                    {
+                        "id": "Brightwave_HR_Policy_Handbook.pdf::p2::c0",
+                        "score": 0.92,
+                        "metadata": {
+                            "source_file": "Brightwave_HR_Policy_Handbook.pdf",
+                            "page": 2,
+                            "text": "Employees receive 20 days of annual leave.",
+                        },
+                    }
+                ]
+            },
         )
+
+    return PineconeRetriever(
+        pinecone_api_key="pc-test-key",
+        index_host="https://example-index.svc.pinecone.io",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
 

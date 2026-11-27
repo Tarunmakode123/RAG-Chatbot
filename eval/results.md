@@ -1,14 +1,14 @@
 # Brightwave Help Assistant — Evaluation Results
 
-> **Status:** Awaiting dataset & index population. No metrics have been fabricated.
-> Place `Brightwave_HR_Policy_Handbook.pdf` and `Brightwave_IT_Security_Policy.pdf` in `data/docs/`, place `golden_dataset.json` in `eval/`, configure `.env`, and run the commands below to populate real computed results.
+> **Status:** Awaiting dataset & Pinecone ingestion. No metrics have been fabricated.
+> Place `Brightwave_HR_Policy_Handbook.pdf` and `Brightwave_IT_Security_Policy.pdf` in `data/docs/`, place `golden_dataset.json` in `eval/`, configure `.env` (including `PINECONE_API_KEY` and `PINECONE_INDEX_HOST`), and run the commands below to populate real computed results.
 
 ## Commands to Compute Results
 
-1. **Generate indexes for chunk sizes 400, 800, and 1200 (and default 800):**
+1. **Ingest default chunks & chunk-size comparison namespaces (`chunk-400`, `chunk-800`, `chunk-1200`) into Pinecone:**
    ```powershell
-   python scripts/ingest.py --chunk-sizes 400 800 1200
-   python scripts/ingest.py
+   python scripts/ingest.py --clear-namespace
+   python scripts/ingest.py --chunk-sizes 400 800 1200 --clear-namespace
    ```
 2. **Run chunk-size retrieval comparison:**
    ```powershell

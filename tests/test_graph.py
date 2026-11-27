@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import httpx
+
 from src.rag.config import Settings
 from src.rag.graph import run_pipeline
 from src.rag.llm import NOT_FOUND_MESSAGE
 from src.rag.logging_utils import sanitize_langsmith_payload
-from src.rag.models import ChatTurn, IndexedChunk, IndexMetadata, VectorIndex
-from src.rag.retriever import VectorRetriever
+from src.rag.models import ChatTurn
+from src.rag.retriever import PineconeRetriever
 
 
 def _settings(**overrides: object) -> Settings:
@@ -19,6 +21,8 @@ def _settings(**overrides: object) -> Settings:
         "GOOGLE_API_KEY": "test-google-key",
         "GEMINI_MODEL": "test-gemini-model",
         "GEMINI_EMBED_MODEL": "test-embed-model",
+        "PINECONE_API_KEY": "pc-test-key",
+        "PINECONE_INDEX_HOST": "https://example-index.svc.pinecone.io",
         "SIMILARITY_THRESHOLD": 0.5,
         "TOP_K": 2,
         "LANGSMITH_TRACING": False,
@@ -27,29 +31,29 @@ def _settings(**overrides: object) -> Settings:
     return Settings(**defaults)  # type: ignore[arg-type]
 
 
-def _retriever() -> VectorRetriever:
-    chunks = [
-        IndexedChunk(
-            chunk_id="Brightwave_HR_Policy_Handbook.pdf::p3::c0",
-            source_file="Brightwave_HR_Policy_Handbook.pdf",
-            page=3,
-            chunk_index=0,
-            text="Annual leave allowance is 20 working days per year.",
-            embedding=[1.0, 0.0],
+def _retriever(score: float = 0.92) -> PineconeRetriever:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "matches": [
+                    {
+                        "id": "Brightwave_HR_Policy_Handbook.pdf::p3::c0",
+                        "score": score,
+                        "metadata": {
+                            "source_file": "Brightwave_HR_Policy_Handbook.pdf",
+                            "page": 3,
+                            "text": "Annual leave allowance is 20 working days per year.",
+                        },
+                    }
+                ]
+            },
         )
-    ]
-    return VectorRetriever(
-        VectorIndex(
-            metadata=IndexMetadata(
-                embed_model="test-embed",
-                chunk_size=800,
-                chunk_overlap=150,
-                total_chunks=1,
-                source_files=["Brightwave_HR_Policy_Handbook.pdf"],
-                created_at="2026-01-01T00:00:00Z",
-            ),
-            chunks=chunks,
-        )
+
+    return PineconeRetriever(
+        pinecone_api_key="pc-test-key",
+        index_host="https://example-index.svc.pinecone.io",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
 
@@ -105,7 +109,7 @@ def test_graph_routes_low_score_to_not_found_without_calling_llm() -> None:
     response = run_pipeline(
         "What is the cafeteria menu on Fridays?",
         settings=_settings(SIMILARITY_THRESHOLD=0.5),
-        retriever=_retriever(),
+        retriever=_retriever(score=0.1),
         genai_client=SimpleNamespace(models=FakeModels()),  # type: ignore[arg-type]
     )
 

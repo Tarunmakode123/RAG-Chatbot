@@ -1,4 +1,4 @@
-"""CLI script to ingest policy PDFs and generate precomputed embedding index files."""
+"""CLI script to ingest policy PDFs, embed chunks with Gemini, and upsert into Pinecone."""
 
 from __future__ import annotations
 
@@ -6,25 +6,23 @@ import argparse
 import sys
 from pathlib import Path
 
-# Allow running directly via `python scripts/ingest.py` from repo root.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.rag.config import get_settings  # noqa: E402
 from src.rag.ingest import (  # noqa: E402
-    build_index,
     chunk_pages,
     extract_pages_from_directory,
-    save_index,
+    ingest_to_pinecone,
 )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """Parse CLI arguments for PDF ingestion and multi-chunk-size index builds."""
+    """Parse CLI arguments for PDF ingestion and Pinecone namespace uploads."""
     settings = get_settings()
     parser = argparse.ArgumentParser(
-        description="Ingest Brightwave policy PDFs into precomputed vector index JSON."
+        description="Ingest Brightwave policy PDFs into Pinecone Serverless."
     )
     parser.add_argument(
         "--docs-dir",
@@ -33,10 +31,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Directory containing policy PDF files (default: data/docs).",
     )
     parser.add_argument(
-        "--output",
-        type=Path,
-        default=settings.index_path,
-        help="Output JSON path for single-size ingestion (default: data/index.json).",
+        "--namespace",
+        default=settings.pinecone_namespace,
+        help="Target Pinecone namespace for single-size ingestion.",
     )
     parser.add_argument(
         "--chunk-size",
@@ -56,14 +53,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="+",
         default=None,
         help=(
-            "Optional list of chunk sizes (e.g. 400 800 1200) to generate "
-            "comparison indexes named index_<size>.json in the output directory."
+            "Optional list of chunk sizes (e.g. 400 800 1200) to upsert into "
+            "Pinecone namespaces chunk-<size> for retrieval quality comparison."
         ),
+    )
+    parser.add_argument(
+        "--clear-namespace",
+        action="store_true",
+        help="Delete existing vectors in the target Pinecone namespace before upserting.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Extract PDFs and chunk pages without calling the Gemini embedding API.",
+        help="Extract PDFs and chunk pages without calling Gemini or Pinecone.",
     )
     return parser.parse_args(argv)
 
@@ -84,7 +86,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.dry_run:
         for size in sizes:
-            overlap = min(args.chunk_overlap, max(0, size // 4)) if size <= args.chunk_overlap else args.chunk_overlap
+            overlap = (
+                min(args.chunk_overlap, max(0, size // 4))
+                if size <= args.chunk_overlap
+                else args.chunk_overlap
+            )
             chunks = chunk_pages(pages, chunk_size=size, chunk_overlap=overlap)
             lengths = [len(chunk.text) for chunk in chunks]
             avg_len = round(sum(lengths) / len(lengths), 1) if lengths else 0.0
@@ -98,28 +104,32 @@ def main(argv: list[str] | None = None) -> int:
     try:
         api_key = settings.require_api_key()
         embed_model = settings.require_embed_model()
+        pc_key, pc_host = settings.require_pinecone_config()
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
 
     for size in sizes:
-        overlap = min(args.chunk_overlap, max(0, size // 4)) if size <= args.chunk_overlap else args.chunk_overlap
-        out_path = (
-            args.output.parent / f"index_{size}.json"
-            if args.chunk_sizes
-            else args.output
+        overlap = (
+            min(args.chunk_overlap, max(0, size // 4))
+            if size <= args.chunk_overlap
+            else args.chunk_overlap
         )
-        index = build_index(
-            docs_dir=args.docs_dir,
+        target_ns = f"chunk-{size}" if args.chunk_sizes else args.namespace
+        summary = ingest_to_pinecone(
+            args.docs_dir,
             api_key=api_key,
             embed_model=embed_model,
+            pinecone_api_key=pc_key,
+            pinecone_index_host=pc_host,
+            namespace=target_ns,
             chunk_size=size,
             chunk_overlap=overlap,
+            clear_namespace=args.clear_namespace,
         )
-        save_index(index, out_path)
         print(
-            f"Saved {index.metadata.total_chunks} chunks "
-            f"(chunk_size={size}, overlap={overlap}) -> {out_path}"
+            f"Upserted {summary['upserted']} chunks (dim={summary['embedding_dimension']}, "
+            f"chunk_size={size}) -> Pinecone namespace '{target_ns}'"
         )
 
     return 0

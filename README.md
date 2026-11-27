@@ -20,7 +20,7 @@ flowchart LR
 
     subgraph Pipeline["Stateless LangGraph Pipeline (src/rag/graph.py)"]
         IG["1. input_guardrail (PII Redact, Length, Injection, Scope)"]
-        RET["2. retrieve (Query Embed + NumPy Cosine Top-k)"]
+        RET["2. retrieve (Query Embed + Pinecone Cosine Top-k)"]
         GR["3. grade_context (Similarity Threshold Gate)"]
         GEN["4. generate (Gemini + Untrusted Context Delimiters + Pydantic Retry)"]
         OG["5. output_guardrail (Citation Check, PII Scrub, Leak & Groundedness)"]
@@ -33,7 +33,7 @@ flowchart LR
     end
 
     RL --> IG
-    RET <--> IDX[("data/index.json (Precomputed Embeddings)")]
+    RET <--> IDX[("Pinecone Serverless Vector DB (REST / httpx)")]
     RET <--> GEM["Google Gemini API (google-genai)"]
     GEN <--> GEM
     Pipeline -.->|"PII-Redacted Spans + flush()"| LS["LangSmith Observability"]
@@ -44,16 +44,15 @@ flowchart LR
 
 ## Key Design Decisions
 
-1. **Precomputed `data/index.json` + NumPy Cosine Similarity (No Torch / FAISS / Sentence-Transformers)**
-   - Embeddings are computed offline by `scripts/ingest.py` and saved alongside chunk text, source filename, and 1-based page number.
-   - At runtime, `VectorRetriever` normalizes the embedding matrix once in memory and scores queries with a single `matrix @ query_unit` dot product.
-   - **Why:** Keeps the uncompressed Python Vercel function footprint at **125.25 MB** (measured via `scripts/measure_bundle.py`), well within Vercel's **500 MB** standard Python function limit, while keeping cold starts fast.
+1. **Pinecone Serverless Vector DB over REST (`httpx`) — No Torch / FAISS / Sentence-Transformers**
+   - Embeddings are computed offline by `scripts/ingest.py` using Gemini embeddings and upserted into **Pinecone Serverless** (Starter free tier, no credit card, never sleeps on inactivity) along with chunk metadata (`source_file`, `page`, `chunk_index`, `text`).
+   - At runtime, `PineconeRetriever` calls Pinecone's `/query` REST API via `httpx` (already used by `google-genai` and `langsmith`), requiring **zero extra heavy SDKs** and keeping the uncompressed Python Vercel function footprint at **73.68 MB** (measured via `scripts/measure_bundle.py`), well under Vercel's **500 MB** limit.
 2. **Dev vs. Runtime Dependency Split (`requirements.txt` vs. `requirements-dev.txt`)**
-   - `requirements.txt` at the repo root holds only production runtime packages (`fastapi`, `langgraph`, `langsmith`, `google-genai`, `numpy`, `pydantic`, `pydantic-settings`, `python-dotenv`).
-   - `PyMuPDF`, `deepeval`, `pytest`, `ruff`, and `playwright` stay in `requirements-dev.txt` so Vercel never packages offline tools.
+   - `requirements.txt` at the repo root holds only production runtime packages (`fastapi`, `langgraph`, `langsmith`, `google-genai`, `httpx`, `pydantic`, `pydantic-settings`, `python-dotenv`).
+   - `PyMuPDF`, `numpy`, `deepeval`, `pytest`, `ruff`, and `playwright` stay in `requirements-dev.txt` so Vercel never packages offline tools.
 3. **Per-Page Recursive Character Chunking (800 chars, 150 overlap)**
    - Each PDF page is chunked independently so every chunk belongs to exactly one file and page, preventing cross-page citation drift.
-   - `scripts/ingest.py --chunk-sizes 400 800 1200` builds comparison indexes for retrieval experiments.
+   - `scripts/ingest.py --chunk-sizes 400 800 1200` upserts into separate Pinecone namespaces (`chunk-400`, `chunk-800`, `chunk-1200`) within one free index for retrieval experiments.
 4. **Stateless Multi-Turn Conversation**
    - Vercel serverless functions are stateless, so the React chat widget sends the last 4 turns (`history`) with every `/api/chat` request, and `sanitize_history` trims/redacts PII before prompt assembly.
 5. **Defense-in-Depth Guardrails & LangSmith PII Privacy**
@@ -75,19 +74,20 @@ flowchart LR
 ### 2. Configure Environment & Inputs
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set GOOGLE_API_KEY, GEMINI_MODEL, GEMINI_EMBED_MODEL
+# Edit .env and set GOOGLE_API_KEY, GEMINI_MODEL, GEMINI_EMBED_MODEL,
+# PINECONE_API_KEY, and PINECONE_INDEX_HOST
 ```
 Place your fictional policy PDFs and golden dataset in:
 - `data/docs/Brightwave_HR_Policy_Handbook.pdf`
 - `data/docs/Brightwave_IT_Security_Policy.pdf`
 - `eval/golden_dataset.json`
 
-### 3. Install Dependencies & Build Vector Index
+### 3. Install Dependencies & Upsert Vectors into Pinecone
 ```powershell
 pip install -r requirements-dev.txt
-python scripts/ingest.py
-# Optional: build comparison indexes for chunk-size evaluation
-python scripts/ingest.py --chunk-sizes 400 800 1200
+python scripts/ingest.py --clear-namespace
+# Optional: upsert comparison namespaces (chunk-400, chunk-800, chunk-1200)
+python scripts/ingest.py --chunk-sizes 400 800 1200 --clear-namespace
 ```
 
 ### 4. Run Tests & Lint
@@ -131,7 +131,7 @@ See [eval/results.md](eval/results.md) for threshold targets and computed result
 Never commit `.env` or paste secrets into chat/code.
 
 ### GitHub Repository Secrets & Variables
-- **Secrets:** `GOOGLE_API_KEY`, `LANGSMITH_API_KEY`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
+- **Secrets:** `GOOGLE_API_KEY`, `PINECONE_API_KEY`, `PINECONE_INDEX_HOST`, `LANGSMITH_API_KEY`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
 - **Variables:** `GEMINI_MODEL`, `GEMINI_EMBED_MODEL`, `LANGSMITH_PROD_PROJECT` (e.g., `brightwave-rag-prod`)
 
 ### Vercel Project Environment Variables
@@ -139,6 +139,9 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
 - `GOOGLE_API_KEY`
 - `GEMINI_MODEL`
 - `GEMINI_EMBED_MODEL`
+- `PINECONE_API_KEY`
+- `PINECONE_INDEX_HOST`
+- `PINECONE_NAMESPACE=brightwave-policies`
 - `APP_ENV=prod`
 - `ALLOWED_ORIGINS=https://<your-vercel-domain>`
 - `LANGSMITH_TRACING=true`
@@ -166,20 +169,20 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
 ## Measured Bundle Size & Known Limitations
 
 - **Measured Runtime Footprint (`scripts/measure_bundle.py`):**
-  - `52` runtime Python distributions: **125.09 MB**
-  - App code + `data/index.json` placeholder: **0.16 MB**
-  - Total estimated uncompressed Python bundle: **125.25 MB** (Vercel limit: **500.00 MB**)
+  - `51` runtime Python distributions: **73.51 MB**
+  - App code (`api` + `src`): **0.17 MB**
+  - Total estimated uncompressed Python bundle: **73.68 MB** (Vercel limit: **500.00 MB**)
 - **Limitations:**
   - The per-IP sliding-window rate limiter is in-memory per serverless instance; multi-region high-scale enforcement would move to Upstash Redis / Vercel KV.
-  - Updating PDFs requires re-running `scripts/ingest.py` and redeploying `data/index.json`.
+  - Updating PDFs requires re-running `python scripts/ingest.py --clear-namespace` to refresh Pinecone vectors.
   - Free-tier Gemini API rate limits constrain concurrent DeepEval judge requests; `eval/metrics.py` mitigates this via retries, throttling, and `eval/.cache/eval_cache.json`.
 
 ---
 
 ## Questions I Should Be Able to Answer About This Project
 
-1. **Why did you store precomputed embeddings in `data/index.json` with NumPy instead of FAISS or Chroma?**
-   Vercel Python serverless functions have a 500 MB uncompressed bundle limit and cold-start sensitivity. Dropping `torch`, `sentence-transformers`, and `faiss` keeps the Python runtime at ~125 MB while executing sub-millisecond cosine similarity over our two handbooks (~16 pages total).
+1. **Why did you use Pinecone Serverless over REST (`httpx`) instead of local FAISS/Chroma/sentence-transformers?**
+   Vercel Python serverless functions have a 500 MB uncompressed bundle limit and an ephemeral filesystem. Avoiding `torch`, `sentence-transformers`, `faiss`, and `chromadb` keeps the Python bundle at **73.68 MB**, while Pinecone Serverless (free Starter tier, no credit card, never sleeps) stores chunk vectors + metadata cleanly across cold starts and lets us isolate chunk-size experiments (`400`, `800`, `1200`) into separate namespaces.
 2. **How do you guarantee citations match the actual document page?**
    Ingestion extracts and chunks **per page** (`PageText` -> `DocumentChunk` with `chunk_id = "<file>::p<page>::c<idx>"`), passes `[Source: file p.page]` labels to Gemini, and `output_guardrail` regex-parses every inline citation and verifies `(file, page)` exists in the retrieved chunks for that turn.
 3. **Why is your LangGraph pipeline stateless, and how does multi-turn chat still work?**

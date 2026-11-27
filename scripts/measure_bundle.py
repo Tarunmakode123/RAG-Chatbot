@@ -77,11 +77,10 @@ def main() -> int:
     code_bytes = (
         _dir_size_bytes(REPO_ROOT / "api")
         + _dir_size_bytes(REPO_ROOT / "src")
-        + _dir_size_bytes(REPO_ROOT / "data" / "index.json")
     )
     total_mb = (pkg_bytes + code_bytes) / (1024 * 1024)
     print(f"Runtime packages ({len(closure)} distributions): {pkg_bytes / (1024 * 1024):.2f} MB")
-    print(f"App code + index.json: {code_bytes / (1024 * 1024):.2f} MB")
+    print(f"App code (api + src): {code_bytes / (1024 * 1024):.2f} MB")
     print(f"Estimated uncompressed Python bundle: {total_mb:.2f} MB (Vercel limit: 500.00 MB)")
     return 0
 

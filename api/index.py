@@ -132,19 +132,23 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @application.get("/api/health")
     def health() -> dict[str, object]:
-        """Health check reporting index readiness without exposing sensitive config."""
+        """Health check reporting Pinecone index readiness without exposing sensitive config."""
         cfg: Settings = application.state.settings
         total_chunks = 0
         index_loaded = False
         try:
-            retriever = application.state.retriever_override or load_cached_retriever(str(cfg.index_path))
-            total_chunks = len(retriever.chunks)
+            retriever = application.state.retriever_override
+            if retriever is None:
+                pc_key, pc_host = cfg.require_pinecone_config()
+                retriever = load_cached_retriever(pc_key, pc_host, cfg.pinecone_namespace)
+            total_chunks = retriever.describe_stats()
             index_loaded = total_chunks > 0
-        except FileNotFoundError:
+        except Exception:  # noqa: BLE001 - health returns graceful readiness status
             index_loaded = False
 
         return {
             "status": "ok",
+            "vector_db": "pinecone",
             "index_loaded": index_loaded,
             "total_chunks": total_chunks,
             "env": cfg.app_env,

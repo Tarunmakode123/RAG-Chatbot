@@ -173,20 +173,24 @@ def test_clean_page_text_normalizes_whitespace() -> None:
     assert clean_page_text(raw) == "Line 1\n\nLine 2"
 
 
-def test_build_and_save_index_roundtrip(
+def test_build_and_upsert_pinecone_roundtrip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import json
+
+    import httpx
+
     from scripts import ingest as ingest_cli
     from src.rag import ingest as ingest_mod
-    from src.rag.models import VectorIndex
 
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir()
     _create_sample_pdf(docs_dir / "HR.pdf", ["Annual leave is 20 days per year."])
-    out_path = tmp_path / "index.json"
 
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key-123")
     monkeypatch.setenv("GEMINI_EMBED_MODEL", "test-embed-model")
+    monkeypatch.setenv("PINECONE_API_KEY", "pc-test-key")
+    monkeypatch.setenv("PINECONE_INDEX_HOST", "https://example-index.svc.pinecone.io")
     from src.rag.config import get_settings
 
     get_settings.cache_clear()
@@ -196,19 +200,45 @@ def test_build_and_save_index_roundtrip(
     ) -> list[list[float]]:
         return [[0.1, 0.2, 0.3] for _ in texts]
 
+    captured_requests: list[tuple[str, dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_requests.append((request.url.path, body))
+        if request.url.path == "/vectors/upsert":
+            return httpx.Response(200, json={"upsertedCount": len(body["vectors"])})
+        return httpx.Response(200, json={})
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    orig_ingest = ingest_mod.ingest_to_pinecone
+
+    def patched_ingest(*args: object, **kwargs: object) -> dict[str, object]:
+        kwargs["http_client"] = mock_http
+        return orig_ingest(*args, **kwargs)  # type: ignore[arg-type]
+
     monkeypatch.setattr(ingest_mod, "embed_texts", fake_embed_texts)
+    monkeypatch.setattr(ingest_cli, "ingest_to_pinecone", patched_ingest)
 
     exit_code = ingest_cli.main(
-        ["--docs-dir", str(docs_dir), "--output", str(out_path), "--chunk-size", "800"]
+        [
+            "--docs-dir",
+            str(docs_dir),
+            "--namespace",
+            "brightwave-test",
+            "--chunk-size",
+            "800",
+            "--clear-namespace",
+        ]
     )
     assert exit_code == 0
-    assert out_path.exists()
-
-    loaded = VectorIndex.model_validate_json(out_path.read_text(encoding="utf-8"))
-    assert loaded.metadata.total_chunks == 1
-    assert loaded.metadata.source_files == ["HR.pdf"]
-    assert loaded.chunks[0].page == 1
-    assert loaded.chunks[0].embedding == [0.1, 0.2, 0.3]
+    assert captured_requests[0][0] == "/vectors/delete"
+    assert captured_requests[1][0] == "/vectors/upsert"
+    upsert_body = captured_requests[1][1]
+    assert upsert_body["namespace"] == "brightwave-test"
+    vectors = upsert_body["vectors"]
+    assert len(vectors) == 1  # type: ignore[arg-type]
+    assert vectors[0]["metadata"]["source_file"] == "HR.pdf"  # type: ignore[index]
+    assert vectors[0]["metadata"]["page"] == 1  # type: ignore[index]
     get_settings.cache_clear()
 
 

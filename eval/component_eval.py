@@ -24,7 +24,7 @@ from eval.metrics import (  # noqa: E402
 )
 from src.rag.config import get_settings  # noqa: E402
 from src.rag.llm import generate_policy_answer  # noqa: E402
-from src.rag.retriever import VectorRetriever  # noqa: E402
+from src.rag.retriever import PineconeRetriever  # noqa: E402
 
 
 def _answerable_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -39,19 +39,24 @@ def _answerable_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def evaluate_retriever(
     *,
-    index_path: Path,
+    namespace: str,
     items: list[dict[str, Any]],
     top_k: int,
     thresholds: dict[str, float],
     cache: EvalCache,
 ) -> dict[str, float]:
-    """Measure Hit@k and DeepEval Contextual Recall/Precision/Relevancy for an index."""
+    """Measure Hit@k and DeepEval Contextual Recall/Precision/Relevancy for a Pinecone namespace."""
     from deepeval.test_case import LLMTestCase
 
     settings = get_settings()
     api_key = settings.require_api_key()
     embed_model = settings.require_embed_model()
-    retriever = VectorRetriever.from_file(index_path)
+    pc_key, pc_host = settings.require_pinecone_config()
+    retriever = PineconeRetriever(
+        pinecone_api_key=pc_key,
+        index_host=pc_host,
+        namespace=namespace,
+    )
     judge = build_gemini_judge(settings)
     metrics = create_rag_metrics(judge, thresholds)
 
@@ -73,6 +78,7 @@ def evaluate_retriever(
             api_key=api_key,
             embed_model=embed_model,
             top_k=top_k,
+            namespace=namespace,
         )
         scores["hit_at_k"].append(hit_at_k(retrieved, expected_sources, k=top_k))
 
@@ -85,7 +91,7 @@ def evaluate_retriever(
         )
 
         for key in ("contextual_recall", "contextual_precision", "contextual_relevancy"):
-            cache_key = EvalCache.make_key(["comp_ret", str(index_path), key, question, retrieval_texts])
+            cache_key = EvalCache.make_key(["comp_ret", namespace, key, question, retrieval_texts])
             score, _, _ = measure_with_retry(metrics[key], test_case, cache=cache, cache_key=cache_key)
             scores[key].append(score)
 
@@ -94,7 +100,7 @@ def evaluate_retriever(
 
 def evaluate_generator(
     *,
-    index_path: Path,
+    namespace: str,
     items: list[dict[str, Any]],
     top_k: int,
     thresholds: dict[str, float],
@@ -107,7 +113,12 @@ def evaluate_generator(
     api_key = settings.require_api_key()
     embed_model = settings.require_embed_model()
     llm_model = settings.require_llm_model()
-    retriever = VectorRetriever.from_file(index_path)
+    pc_key, pc_host = settings.require_pinecone_config()
+    retriever = PineconeRetriever(
+        pinecone_api_key=pc_key,
+        index_host=pc_host,
+        namespace=namespace,
+    )
     judge = build_gemini_judge(settings)
     metrics = create_rag_metrics(judge, thresholds)
 
@@ -121,6 +132,7 @@ def evaluate_generator(
             api_key=api_key,
             embed_model=embed_model,
             top_k=top_k,
+            namespace=namespace,
         )
         gen_result = generate_policy_answer(
             question=question,
@@ -148,21 +160,21 @@ def evaluate_generator(
 
 def main(argv: list[str] | None = None) -> int:
     """Run component evaluations or the 400/800/1200 chunk-size comparison experiment."""
+    settings = get_settings()
     parser = argparse.ArgumentParser(description="DeepEval component & chunk-size evaluation.")
     parser.add_argument("--dataset", type=Path, default=Path("eval/golden_dataset.json"))
     parser.add_argument("--thresholds", type=Path, default=Path("eval/thresholds.json"))
-    parser.add_argument("--index-path", type=Path, default=Path("data/index.json"))
+    parser.add_argument("--namespace", default=settings.pinecone_namespace)
     parser.add_argument("--subset", type=int, default=None)
     parser.add_argument(
         "--chunk-experiment",
         type=int,
         nargs="+",
         default=None,
-        help="Compare retrieval metrics across data/index_<size>.json files (e.g. 400 800 1200).",
+        help="Compare retrieval metrics across Pinecone namespaces chunk-<size> (e.g. 400 800 1200).",
     )
     args = parser.parse_args(argv)
 
-    settings = get_settings()
     items = load_golden_dataset(args.dataset, subset=args.subset)
     thresholds = json.loads(args.thresholds.read_text(encoding="utf-8"))
     cache = EvalCache()
@@ -170,9 +182,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.chunk_experiment:
         comparison: dict[int, dict[str, float]] = {}
         for size in args.chunk_experiment:
-            idx_path = Path("data") / f"index_{size}.json"
             comparison[size] = evaluate_retriever(
-                index_path=idx_path,
+                namespace=f"chunk-{size}",
                 items=items,
                 top_k=settings.top_k,
                 thresholds=thresholds.get("retriever", {}),
@@ -182,14 +193,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     ret_scores = evaluate_retriever(
-        index_path=args.index_path,
+        namespace=args.namespace,
         items=items,
         top_k=settings.top_k,
         thresholds=thresholds.get("retriever", {}),
         cache=cache,
     )
     gen_scores = evaluate_generator(
-        index_path=args.index_path,
+        namespace=args.namespace,
         items=items,
         top_k=settings.top_k,
         thresholds=thresholds.get("generator", {}),

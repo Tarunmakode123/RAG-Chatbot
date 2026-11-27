@@ -1,21 +1,16 @@
-"""PDF extraction, per-page recursive chunking, and offline embedding ingestion."""
+"""PDF extraction, per-page recursive chunking, Gemini embedding, and Pinecone upsert."""
 
 from __future__ import annotations
 
 import logging
 import re
 import time
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from src.rag.models import (
-    DocumentChunk,
-    IndexedChunk,
-    IndexMetadata,
-    PageText,
-    VectorIndex,
-)
+import httpx
+
+from src.rag.models import DocumentChunk, PageText
 
 if TYPE_CHECKING:
     from google import genai
@@ -23,6 +18,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_SEPARATORS: tuple[str, ...] = ("\n\n", "\n", ". ", " ", "")
+PINECONE_API_VERSION = "2024-07"
 
 
 def clean_page_text(raw_text: str) -> str:
@@ -72,7 +68,6 @@ def _merge_splits(
             if chunk:
                 chunks.append(chunk)
 
-            # Drop leading segments until remaining overlap fits and leaves room for `part`.
             while current_parts and (
                 current_len > chunk_overlap
                 or current_len + sep_len + part_len > chunk_size
@@ -290,16 +285,105 @@ def embed_texts(
     return all_embeddings
 
 
-def build_index(
+def delete_pinecone_namespace(
+    *,
+    pinecone_api_key: str,
+    index_host: str,
+    namespace: str,
+    http_client: httpx.Client | None = None,
+) -> None:
+    """Clear all vectors in a Pinecone namespace before re-ingesting (ignores missing namespace 404)."""
+    host = index_host.strip().rstrip("/")
+    if not host.startswith("https://"):
+        host = f"https://{host}"
+    client = http_client or httpx.Client(timeout=30.0)
+    resp = client.post(
+        f"{host}/vectors/delete",
+        headers={
+            "Api-Key": pinecone_api_key,
+            "Content-Type": "application/json",
+            "X-Pinecone-API-Version": PINECONE_API_VERSION,
+        },
+        json={"deleteAll": True, "namespace": namespace},
+    )
+    if resp.status_code != 404:
+        resp.raise_for_status()
+
+
+def upsert_to_pinecone(
+    chunks: list[DocumentChunk],
+    embeddings: list[list[float]],
+    *,
+    pinecone_api_key: str,
+    index_host: str,
+    namespace: str = "brightwave-policies",
+    batch_size: int = 50,
+    http_client: httpx.Client | None = None,
+) -> int:
+    """Upsert chunk vectors and metadata to Pinecone via REST API."""
+    if not chunks:
+        return 0
+    if len(chunks) != len(embeddings):
+        raise ValueError("chunks and embeddings lengths must match.")
+
+    host = index_host.strip().rstrip("/")
+    if not host.startswith("https://"):
+        host = f"https://{host}"
+
+    client = http_client or httpx.Client(timeout=30.0)
+    headers = {
+        "Api-Key": pinecone_api_key,
+        "Content-Type": "application/json",
+        "X-Pinecone-API-Version": PINECONE_API_VERSION,
+    }
+
+    total_upserted = 0
+    for start in range(0, len(chunks), batch_size):
+        chunk_batch = chunks[start : start + batch_size]
+        vec_batch = embeddings[start : start + batch_size]
+        vectors_payload: list[dict[str, Any]] = []
+        for chunk, vec in zip(chunk_batch, vec_batch, strict=True):
+            vectors_payload.append(
+                {
+                    "id": chunk.chunk_id,
+                    "values": vec,
+                    "metadata": {
+                        "chunk_id": chunk.chunk_id,
+                        "source_file": chunk.source_file,
+                        "page": chunk.page,
+                        "chunk_index": chunk.chunk_index,
+                        "text": chunk.text,
+                    },
+                }
+            )
+
+        body: dict[str, Any] = {"vectors": vectors_payload}
+        if namespace:
+            body["namespace"] = namespace
+
+        resp = client.post(f"{host}/vectors/upsert", headers=headers, json=body)
+        resp.raise_for_status()
+        total_upserted += int(resp.json().get("upsertedCount", len(vectors_payload)))
+
+    return total_upserted
+
+
+def ingest_to_pinecone(
     docs_dir: Path,
+    *,
     api_key: str,
     embed_model: str,
-    *,
+    pinecone_api_key: str,
+    pinecone_index_host: str,
+    namespace: str = "brightwave-policies",
     chunk_size: int = 800,
     chunk_overlap: int = 150,
+    clear_namespace: bool = False,
     batch_size: int = 50,
-) -> VectorIndex:
-    """Run full ingestion: PDFs -> pages -> chunks -> Gemini embeddings -> VectorIndex."""
+    genai_client: genai.Client | None = None,
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Run full ingestion: PDFs -> pages -> chunks -> Gemini embeddings -> Pinecone upsert."""
     pages = extract_pages_from_directory(docs_dir)
     doc_chunks = chunk_pages(pages, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     embeddings = embed_texts(
@@ -308,25 +392,34 @@ def build_index(
         model=embed_model,
         task_type="RETRIEVAL_DOCUMENT",
         batch_size=batch_size,
+        client=genai_client,
     )
 
-    indexed_chunks = [
-        IndexedChunk(**chunk.model_dump(), embedding=vector)
-        for chunk, vector in zip(doc_chunks, embeddings, strict=True)
-    ]
-    source_files = sorted({chunk.source_file for chunk in indexed_chunks})
-    metadata = IndexMetadata(
-        embed_model=embed_model,
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        total_chunks=len(indexed_chunks),
-        source_files=source_files,
-        created_at=datetime.now(UTC).isoformat(),
+    if clear_namespace and namespace:
+        delete_pinecone_namespace(
+            pinecone_api_key=pinecone_api_key,
+            index_host=pinecone_index_host,
+            namespace=namespace,
+            http_client=http_client,
+        )
+
+    upserted = upsert_to_pinecone(
+        doc_chunks,
+        embeddings,
+        pinecone_api_key=pinecone_api_key,
+        index_host=pinecone_index_host,
+        namespace=namespace,
+        batch_size=batch_size,
+        http_client=http_client,
     )
-    return VectorIndex(metadata=metadata, chunks=indexed_chunks)
 
-
-def save_index(index: VectorIndex, output_path: Path) -> None:
-    """Serialize VectorIndex as compact JSON to disk."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(index.model_dump_json(indent=2), encoding="utf-8")
+    return {
+        "namespace": namespace,
+        "chunk_size": chunk_size,
+        "chunk_overlap": chunk_overlap,
+        "pages": len(pages),
+        "chunks": len(doc_chunks),
+        "embedding_dimension": len(embeddings[0]) if embeddings else 0,
+        "upserted": upserted,
+        "source_files": sorted({c.source_file for c in doc_chunks}),
+    }

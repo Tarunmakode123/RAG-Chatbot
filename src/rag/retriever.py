@@ -1,26 +1,18 @@
-"""In-memory NumPy cosine-similarity retriever backed by precomputed data/index.json."""
+"""Pinecone Serverless REST retriever backed by Gemini query embeddings."""
 
 from __future__ import annotations
 
 from functools import lru_cache
-from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+import httpx
 
-from src.rag.models import IndexedChunk, RetrievedChunk, VectorIndex
+from src.rag.models import RetrievedChunk
 
 if TYPE_CHECKING:
     from google import genai
 
-
-def _l2_normalize_rows(matrix: np.ndarray) -> np.ndarray:
-    """Normalize rows of a 2D float32 array to unit length safely."""
-    if matrix.size == 0:
-        return matrix
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    safe_norms = np.where(norms == 0.0, 1.0, norms)
-    return matrix / safe_norms
+PINECONE_API_VERSION = "2024-07"
 
 
 def embed_query(
@@ -48,59 +40,90 @@ def embed_query(
     return list(embeddings[0].values)
 
 
-class VectorRetriever:
-    """Stateless cosine-similarity retriever loaded once from a VectorIndex JSON file."""
+class PineconeRetriever:
+    """Stateless Pinecone REST retriever for serverless policy Q&A."""
 
-    def __init__(self, index: VectorIndex) -> None:
-        """Precompute normalized float32 embedding matrix for fast dot-product search."""
-        self.index = index
-        self.chunks: list[IndexedChunk] = index.chunks
-        if self.chunks:
-            raw = np.asarray([chunk.embedding for chunk in self.chunks], dtype=np.float32)
-            self._matrix = _l2_normalize_rows(raw)
-        else:
-            self._matrix = np.empty((0, 0), dtype=np.float32)
+    def __init__(
+        self,
+        *,
+        pinecone_api_key: str,
+        index_host: str,
+        namespace: str = "brightwave-policies",
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self.pinecone_api_key = pinecone_api_key
+        host = index_host.strip().rstrip("/")
+        self.index_host = host if host.startswith("https://") else f"https://{host}"
+        self.namespace = namespace
+        self._http = http_client or httpx.Client(timeout=15.0)
 
-    @classmethod
-    def from_file(cls, index_path: Path) -> VectorRetriever:
-        """Load and validate VectorIndex from disk."""
-        if not index_path.exists():
-            raise FileNotFoundError(
-                f"Vector index not found at {index_path}. Run `python scripts/ingest.py` first."
-            )
-        index = VectorIndex.model_validate_json(index_path.read_text(encoding="utf-8"))
-        return cls(index)
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Api-Key": self.pinecone_api_key,
+            "Content-Type": "application/json",
+            "X-Pinecone-API-Version": PINECONE_API_VERSION,
+        }
 
-    def search_by_vector(self, query_embedding: list[float], top_k: int = 4) -> list[RetrievedChunk]:
-        """Return top-k chunks ranked by cosine similarity against query_embedding."""
-        if not self.chunks or top_k <= 0:
+    def describe_stats(self, namespace: str | None = None) -> int:
+        """Return number of vectors stored in the target Pinecone namespace (or total)."""
+        target_ns = self.namespace if namespace is None else namespace
+        resp = self._http.post(
+            f"{self.index_host}/describe_index_stats",
+            headers=self._headers(),
+            json={},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        namespaces: dict[str, Any] = data.get("namespaces") or {}
+        if target_ns:
+            ns_info = namespaces.get(target_ns) or {}
+            return int(ns_info.get("vectorCount", 0) or 0)
+        return int(data.get("totalVectorCount", 0) or 0)
+
+    def query_by_vector(
+        self,
+        query_embedding: list[float],
+        *,
+        top_k: int = 4,
+        namespace: str | None = None,
+    ) -> list[RetrievedChunk]:
+        """Query Pinecone /query endpoint and map matches into RetrievedChunk objects."""
+        if not query_embedding or top_k <= 0:
             return []
 
-        q_vec = np.asarray(query_embedding, dtype=np.float32)
-        q_norm = float(np.linalg.norm(q_vec))
-        if q_norm == 0.0:
-            return []
-        if self._matrix.shape[1] != q_vec.shape[0]:
-            raise ValueError(
-                f"Query embedding dimension {q_vec.shape[0]} does not match "
-                f"index dimension {self._matrix.shape[1]}."
-            )
+        target_ns = self.namespace if namespace is None else namespace
+        payload: dict[str, Any] = {
+            "vector": query_embedding,
+            "topK": top_k,
+            "includeMetadata": True,
+            "includeValues": False,
+        }
+        if target_ns:
+            payload["namespace"] = target_ns
 
-        q_unit = q_vec / q_norm
-        scores = self._matrix @ q_unit
-        k = min(top_k, len(self.chunks))
-        top_indices = np.argsort(scores)[::-1][:k]
+        resp = self._http.post(
+            f"{self.index_host}/query",
+            headers=self._headers(),
+            json=payload,
+        )
+        resp.raise_for_status()
+        matches = resp.json().get("matches") or []
 
         results: list[RetrievedChunk] = []
-        for idx in top_indices:
-            chunk = self.chunks[int(idx)]
+        for match in matches:
+            meta = match.get("metadata") or {}
+            source_file = str(meta.get("source_file") or "")
+            page = int(meta.get("page") or 1)
+            text = str(meta.get("text") or "")
+            if not source_file or not text:
+                continue
             results.append(
                 RetrievedChunk(
-                    chunk_id=chunk.chunk_id,
-                    source_file=chunk.source_file,
-                    page=chunk.page,
-                    text=chunk.text,
-                    score=float(scores[int(idx)]),
+                    chunk_id=str(match.get("id") or meta.get("chunk_id") or ""),
+                    source_file=source_file,
+                    page=page,
+                    text=text,
+                    score=float(match.get("score") or 0.0),
                 )
             )
         return results
@@ -112,16 +135,25 @@ class VectorRetriever:
         api_key: str,
         embed_model: str,
         top_k: int = 4,
+        namespace: str | None = None,
         client: genai.Client | None = None,
     ) -> list[RetrievedChunk]:
-        """Embed a query string and return the top-k matching chunks."""
-        if not query.strip() or not self.chunks:
+        """Embed a query string with Gemini and query Pinecone for top-k matching chunks."""
+        if not query.strip():
             return []
         vector = embed_query(query, api_key=api_key, model=embed_model, client=client)
-        return self.search_by_vector(vector, top_k=top_k)
+        return self.query_by_vector(vector, top_k=top_k, namespace=namespace)
 
 
 @lru_cache(maxsize=4)
-def load_cached_retriever(index_path_str: str) -> VectorRetriever:
-    """Load and cache VectorRetriever across warm serverless invocations."""
-    return VectorRetriever.from_file(Path(index_path_str))
+def load_cached_retriever(
+    pinecone_api_key: str,
+    index_host: str,
+    namespace: str = "brightwave-policies",
+) -> PineconeRetriever:
+    """Cache PineconeRetriever instance across warm serverless invocations."""
+    return PineconeRetriever(
+        pinecone_api_key=pinecone_api_key,
+        index_host=index_host,
+        namespace=namespace,
+    )
