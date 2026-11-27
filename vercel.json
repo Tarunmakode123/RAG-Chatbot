@@ -6,6 +6,7 @@
       "framework": "nextjs"
     },
     "api": {
+      "root": ".",
       "entrypoint": "api/index.py",
       "framework": "fastapi",
       "functions": {
