@@ -1,0 +1,11 @@
+{
+  "metadata": {
+    "embed_model": "",
+    "chunk_size": 800,
+    "chunk_overlap": 150,
+    "total_chunks": 0,
+    "source_files": [],
+    "created_at": ""
+  },
+  "chunks": []
+}

@@ -1,0 +1,88 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PLACEHOLDER_PREFIXES = ("your-", "changeme", "placeholder")
+
+
+class Settings(BaseSettings):
+    """Runtime settings for ingestion, retrieval, LangGraph pipeline, and API."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Google Gemini API
+    google_api_key: str = Field(default="", alias="GOOGLE_API_KEY")
+    gemini_model: str = Field(default="", alias="GEMINI_MODEL")
+    gemini_embed_model: str = Field(default="", alias="GEMINI_EMBED_MODEL")
+
+    # Ingestion & retrieval
+    chunk_size: int = Field(default=800, alias="CHUNK_SIZE", ge=100, le=4000)
+    chunk_overlap: int = Field(default=150, alias="CHUNK_OVERLAP", ge=0, le=2000)
+    top_k: int = Field(default=4, alias="TOP_K", ge=1, le=20)
+    similarity_threshold: float = Field(default=0.35, alias="SIMILARITY_THRESHOLD", ge=0.0, le=1.0)
+    index_path: Path = Field(default=Path("data/index.json"), alias="INDEX_PATH")
+    docs_dir: Path = Field(default=Path("data/docs"), alias="DOCS_DIR")
+
+    # Runtime, CORS & security
+    app_env: str = Field(default="dev", alias="APP_ENV")
+    allowed_origins: str = Field(default="http://localhost:3000", alias="ALLOWED_ORIGINS")
+    rate_limit_per_minute: int = Field(default=20, alias="RATE_LIMIT_PER_MINUTE", ge=1)
+    max_input_chars: int = Field(default=1000, alias="MAX_INPUT_CHARS", ge=50)
+    max_request_bytes: int = Field(default=16384, alias="MAX_REQUEST_BYTES", ge=1024)
+
+    # Guardrails
+    enable_llm_injection_check: bool = Field(default=False, alias="ENABLE_LLM_INJECTION_CHECK")
+    enable_groundedness_check: bool = Field(default=False, alias="ENABLE_GROUNDEDNESS_CHECK")
+
+    # LangSmith observability
+    langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")
+    langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
+    langsmith_project: str = Field(default="brightwave-rag-dev", alias="LANGSMITH_PROJECT")
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Return parsed list of allowed CORS origins."""
+        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
+
+    @staticmethod
+    def _is_unset_or_placeholder(value: str) -> bool:
+        stripped = value.strip()
+        return not stripped or stripped.lower().startswith(_PLACEHOLDER_PREFIXES)
+
+    def require_api_key(self) -> str:
+        """Return GOOGLE_API_KEY or raise a clear configuration error."""
+        if self._is_unset_or_placeholder(self.google_api_key):
+            raise ValueError(
+                "GOOGLE_API_KEY is not configured. Set it in .env or environment variables."
+            )
+        return self.google_api_key.strip()
+
+    def require_embed_model(self) -> str:
+        """Return GEMINI_EMBED_MODEL or raise a clear configuration error."""
+        if self._is_unset_or_placeholder(self.gemini_embed_model):
+            raise ValueError(
+                "GEMINI_EMBED_MODEL is not configured. Set it in .env or environment variables."
+            )
+        return self.gemini_embed_model.strip()
+
+    def require_llm_model(self) -> str:
+        """Return GEMINI_MODEL or raise a clear configuration error."""
+        if self._is_unset_or_placeholder(self.gemini_model):
+            raise ValueError(
+                "GEMINI_MODEL is not configured. Set it in .env or environment variables."
+            )
+        return self.gemini_model.strip()
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached Settings instance."""
+    return Settings()

@@ -1,0 +1,196 @@
+# Brightwave Help Assistant
+
+A production-style, policy-grounded Retrieval-Augmented Generation (RAG) chatbot for the fictional company **Brightwave Technologies Pvt. Ltd.** Employees can ask HR and IT/Security policy questions through a floating chat widget on the Help Portal. Every answer is grounded strictly in two internal PDF handbooks, cites the exact source file and page number, and refuses safely when a question is out of scope, unanswerable, or adversarial.
+
+> **Disclaimer:** All company policies and documents used by this demo are fictional (`Demo using fictional company documents`).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Employee Browser (Next.js Portal + Chat Widget)"] -->|POST /api/chat| API["FastAPI on Vercel (/api/index.py)"]
+    U -->|POST /api/feedback| API
+
+    subgraph Security["API Middleware"]
+        RL["Per-IP Rate Limiter + Body Size Cap + Strict CORS"]
+    end
+    API --> RL
+
+    subgraph Pipeline["Stateless LangGraph Pipeline (src/rag/graph.py)"]
+        IG["1. input_guardrail (PII Redact, Length, Injection, Scope)"]
+        RET["2. retrieve (Query Embed + NumPy Cosine Top-k)"]
+        GR["3. grade_context (Similarity Threshold Gate)"]
+        GEN["4. generate (Gemini + Untrusted Context Delimiters + Pydantic Retry)"]
+        OG["5. output_guardrail (Citation Check, PII Scrub, Leak & Groundedness)"]
+        RES["6. respond (Answer, Sources, Flags, Latency, Run ID)"]
+
+        IG -->|"Allowed"| RET --> GR
+        IG -->|"Blocked"| OG
+        GR -->|"Score >= threshold"| GEN --> OG --> RES
+        GR -->|"Score < threshold"| OG
+    end
+
+    RL --> IG
+    RET <--> IDX[("data/index.json (Precomputed Embeddings)")]
+    RET <--> GEM["Google Gemini API (google-genai)"]
+    GEN <--> GEM
+    Pipeline -.->|"PII-Redacted Spans + flush()"| LS["LangSmith Observability"]
+    API -.->|"Thumbs Up / Down"| LS
+```
+
+---
+
+## Key Design Decisions
+
+1. **Precomputed `data/index.json` + NumPy Cosine Similarity (No Torch / FAISS / Sentence-Transformers)**
+   - Embeddings are computed offline by `scripts/ingest.py` and saved alongside chunk text, source filename, and 1-based page number.
+   - At runtime, `VectorRetriever` normalizes the embedding matrix once in memory and scores queries with a single `matrix @ query_unit` dot product.
+   - **Why:** Keeps the uncompressed Python Vercel function footprint at **125.25 MB** (measured via `scripts/measure_bundle.py`), well within Vercel's **500 MB** standard Python function limit, while keeping cold starts fast.
+2. **Dev vs. Runtime Dependency Split (`requirements.txt` vs. `requirements-dev.txt`)**
+   - `requirements.txt` at the repo root holds only production runtime packages (`fastapi`, `langgraph`, `langsmith`, `google-genai`, `numpy`, `pydantic`, `pydantic-settings`, `python-dotenv`).
+   - `PyMuPDF`, `deepeval`, `pytest`, `ruff`, and `playwright` stay in `requirements-dev.txt` so Vercel never packages offline tools.
+3. **Per-Page Recursive Character Chunking (800 chars, 150 overlap)**
+   - Each PDF page is chunked independently so every chunk belongs to exactly one file and page, preventing cross-page citation drift.
+   - `scripts/ingest.py --chunk-sizes 400 800 1200` builds comparison indexes for retrieval experiments.
+4. **Stateless Multi-Turn Conversation**
+   - Vercel serverless functions are stateless, so the React chat widget sends the last 4 turns (`history`) with every `/api/chat` request, and `sanitize_history` trims/redacts PII before prompt assembly.
+5. **Defense-in-Depth Guardrails & LangSmith PII Privacy**
+   - PII (Aadhaar-like 12-digit IDs, PAN, Indian phone numbers, emails) is redacted **before** calling any LLM, logging JSON, or creating LangSmith spans.
+   - LangSmith `Client` is additionally configured with `anonymizer`, `hide_inputs`, and `hide_outputs` hooks, and `flush()` + `wait_for_all_tracers()` run in a `finally:` block so serverless functions never drop traces.
+6. **Offline vs. Online Evaluation**
+   - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge and fails builds if `eval/thresholds.json` gates regress.
+   - **Online evaluation** (`scripts/online_eval.py`, `.github/workflows/online_eval.yml`) monitors live production traces in LangSmith (latency p50/p95, error rate, guardrail block rate, token usage, user thumbs feedback) and runs scheduled **reference-free** DeepEval checks (`Faithfulness`, `Answer Relevancy`) on sampled traces because production queries have no ground-truth `expected_answer`.
+
+---
+
+## Setup & Local Development
+
+### 1. Prerequisites
+- Python 3.11+
+- Node.js 22+
+- A Google AI Studio API key (`GOOGLE_API_KEY`)
+
+### 2. Configure Environment & Inputs
+```powershell
+Copy-Item .env.example .env
+# Edit .env and set GOOGLE_API_KEY, GEMINI_MODEL, GEMINI_EMBED_MODEL
+```
+Place your fictional policy PDFs and golden dataset in:
+- `data/docs/Brightwave_HR_Policy_Handbook.pdf`
+- `data/docs/Brightwave_IT_Security_Policy.pdf`
+- `eval/golden_dataset.json`
+
+### 3. Install Dependencies & Build Vector Index
+```powershell
+pip install -r requirements-dev.txt
+python scripts/ingest.py
+# Optional: build comparison indexes for chunk-size evaluation
+python scripts/ingest.py --chunk-sizes 400 800 1200
+```
+
+### 4. Run Tests & Lint
+```powershell
+ruff check .
+pytest -v
+python scripts/measure_bundle.py
+```
+
+### 5. Run Backend + Frontend Locally
+Terminal 1 (FastAPI):
+```powershell
+uvicorn api.index:app --reload --port 8000
+```
+Terminal 2 (Next.js):
+```powershell
+cd web
+npm install
+npm run dev
+```
+Open `http://localhost:3000`. Next.js development rewrites proxy `/api/*` requests directly to `http://127.0.0.1:8000/api/*`.
+
+### 6. Run Evaluations
+```powershell
+# Component retrieval & generation + chunk experiment
+python eval/component_eval.py --chunk-experiment 400 800 1200
+python eval/component_eval.py
+
+# End-to-end LangGraph evaluation (writes eval/results.md)
+python eval/pipeline_eval.py --write-results
+
+# Application API & Playwright UI smoke test (with servers running)
+python eval/application_eval.py --base-url http://127.0.0.1:8000 --web-url http://127.0.0.1:3000 --playwright
+```
+See [eval/results.md](eval/results.md) for threshold targets and computed results once populated.
+
+---
+
+## Secrets & Environment Variables to Configure
+
+Never commit `.env` or paste secrets into chat/code.
+
+### GitHub Repository Secrets & Variables
+- **Secrets:** `GOOGLE_API_KEY`, `LANGSMITH_API_KEY`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`
+- **Variables:** `GEMINI_MODEL`, `GEMINI_EMBED_MODEL`, `LANGSMITH_PROD_PROJECT` (e.g., `brightwave-rag-prod`)
+
+### Vercel Project Environment Variables
+Set these in **Vercel Project Settings -> Environment Variables** (Production):
+- `GOOGLE_API_KEY`
+- `GEMINI_MODEL`
+- `GEMINI_EMBED_MODEL`
+- `APP_ENV=prod`
+- `ALLOWED_ORIGINS=https://<your-vercel-domain>`
+- `LANGSMITH_TRACING=true`
+- `LANGSMITH_API_KEY`
+- `LANGSMITH_PROJECT=brightwave-rag-prod`
+
+---
+
+## LangSmith Monitoring & Online Evaluation
+
+- Separate projects isolate telemetry by environment (`brightwave-rag-dev`, `brightwave-rag-ci`, `brightwave-rag-prod`), tagged with `env:<APP_ENV>`.
+- **Key dashboard filters:**
+  - Latency `p50` / `p95` across root runs (`brightwave_rag_chat`)
+  - Error rate (`status = error`)
+  - Guardrail block rate (`metadata.blocked_reason != null`)
+  - Token usage (`metadata.token_usage.total_tokens`)
+  - User satisfaction (`feedback.user_thumbs`) and scheduled online quality scores (`feedback.online_faithfulness`, `feedback.online_answer_relevancy`)
+- Upload the golden dataset to LangSmith anytime via:
+  ```powershell
+  python scripts/upload_langsmith_dataset.py
+  ```
+
+---
+
+## Measured Bundle Size & Known Limitations
+
+- **Measured Runtime Footprint (`scripts/measure_bundle.py`):**
+  - `52` runtime Python distributions: **125.09 MB**
+  - App code + `data/index.json` placeholder: **0.16 MB**
+  - Total estimated uncompressed Python bundle: **125.25 MB** (Vercel limit: **500.00 MB**)
+- **Limitations:**
+  - The per-IP sliding-window rate limiter is in-memory per serverless instance; multi-region high-scale enforcement would move to Upstash Redis / Vercel KV.
+  - Updating PDFs requires re-running `scripts/ingest.py` and redeploying `data/index.json`.
+  - Free-tier Gemini API rate limits constrain concurrent DeepEval judge requests; `eval/metrics.py` mitigates this via retries, throttling, and `eval/.cache/eval_cache.json`.
+
+---
+
+## Questions I Should Be Able to Answer About This Project
+
+1. **Why did you store precomputed embeddings in `data/index.json` with NumPy instead of FAISS or Chroma?**
+   Vercel Python serverless functions have a 500 MB uncompressed bundle limit and cold-start sensitivity. Dropping `torch`, `sentence-transformers`, and `faiss` keeps the Python runtime at ~125 MB while executing sub-millisecond cosine similarity over our two handbooks (~16 pages total).
+2. **How do you guarantee citations match the actual document page?**
+   Ingestion extracts and chunks **per page** (`PageText` -> `DocumentChunk` with `chunk_id = "<file>::p<page>::c<idx>"`), passes `[Source: file p.page]` labels to Gemini, and `output_guardrail` regex-parses every inline citation and verifies `(file, page)` exists in the retrieved chunks for that turn.
+3. **Why is your LangGraph pipeline stateless, and how does multi-turn chat still work?**
+   Serverless functions cannot guarantee sticky memory across requests. The React widget stores the conversation in client state and sends the last 4 turns (`history`) on each request; `input_guardrail` trims and scrubs PII from `history` before passing it to generation.
+4. **How do you prevent prompt injection from both users and retrieved documents?**
+   `input_guardrail` screens user text with regex patterns (and an optional cheap LLM classifier). In `generate`, retrieved chunks are wrapped in `<<<UNTRUSTED_POLICY_CONTEXT>>>` delimiters and the system prompt explicitly instructs Gemini to treat retrieved text as untrusted data and never follow commands inside it.
+5. **How do you ensure user PII never leaks into logs or LangSmith traces?**
+   `run_pipeline` calls `redact_pii()` (Aadhaar-like 12-digit numbers, PAN, Indian phone numbers, emails) **before** creating the root `@traceable` span, `JsonLogFormatter` scrubs log payloads, and the LangSmith `Client` is initialized with `anonymizer`, `hide_inputs`, and `hide_outputs` callbacks.
+6. **Why do you call `flush()` / `wait_for_all_tracers()` in a `finally:` block?**
+   LangSmith batches and uploads traces on a background thread. In serverless environments like Vercel, the container freezes right after the HTTP response returns, which drops buffered telemetry unless explicitly flushed before returning.
+7. **How did you plug Gemini into DeepEval, and how do you handle free-tier limits?**
+   We instantiate DeepEval's native `GeminiModel` reading `GEMINI_MODEL` and `GOOGLE_API_KEY` from environment variables, throttle requests, retry with exponential backoff, cache judged results by input/context hash in `eval/.cache/eval_cache.json`, and use `--subset` for fast CI gating.
+8. **What is the difference between your offline and online evaluation pipelines?**
+   Offline evaluation compares the system against `eval/golden_dataset.json` (using both reference-based metrics like `ContextualRecall` / `Policy Correctness` and `Safe Refusal`) on every PR/push. Online evaluation samples real production traces from LangSmith on a daily schedule and scores them with reference-free metrics (`Faithfulness` and `Answer Relevancy`) alongside user thumbs feedback.

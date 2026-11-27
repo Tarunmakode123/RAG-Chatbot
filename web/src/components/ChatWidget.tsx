@@ -1,0 +1,491 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Info,
+  MessageSquareText,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  X,
+} from "lucide-react";
+import type { ChatMessage, ChatResponse, ChatTurn } from "@/types/chat";
+
+const SUGGESTED_QUESTIONS = [
+  "How many days of annual leave do employees receive?",
+  "What are the password and MFA requirements?",
+  "What is the policy on remote work and VPN usage?",
+  "How do I report an IT security incident?",
+];
+
+const REFUSAL_FLAGS = new Set([
+  "prompt_injection",
+  "prompt_injection_llm",
+  "legal_medical_advice",
+  "off_topic",
+  "low_retrieval_score",
+  "not_found_in_context",
+  "input_too_long",
+  "empty_question",
+  "invalid_citation",
+  "groundedness_failed",
+  "system_prompt_leak_blocked",
+]);
+
+interface ChatWidgetProps {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  queuedPrompt: string | null;
+  onConsumeQueuedPrompt: () => void;
+}
+
+export function ChatWidget({
+  isOpen,
+  onOpenChange,
+  queuedPrompt,
+  onConsumeQueuedPrompt,
+}: ChatWidgetProps) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [expandedChips, setExpandedChips] = useState<Record<string, boolean>>({});
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      inputRef.current?.focus();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && isOpen) {
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onOpenChange]);
+
+  useEffect(() => {
+    if (isOpen && queuedPrompt && !isLoading) {
+      const promptToSend = queuedPrompt;
+      onConsumeQueuedPrompt();
+      void sendMessage(promptToSend);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, queuedPrompt]);
+
+  function buildHistoryTurns(currentMessages: ChatMessage[]): ChatTurn[] {
+    return currentMessages
+      .filter((msg) => !msg.isError)
+      .slice(-8)
+      .map((msg) => ({
+        role: msg.role,
+        content: msg.content,
+      }));
+  }
+
+  async function sendMessage(rawText?: string) {
+    const question = (rawText ?? input).trim();
+    if (!question || isLoading) return;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      content: question,
+    };
+
+    const history = buildHistoryTurns(messages);
+    setMessages((prev) => [...prev, userMsg]);
+    if (rawText === undefined) {
+      setInput("");
+    }
+    setIsLoading(true);
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, history }),
+      });
+
+      if (!res.ok) {
+        let friendly = "Unable to reach the policy assistant right now. Please try again.";
+        if (res.status === 429) {
+          friendly = "You are sending messages too quickly. Please wait a moment and try again.";
+        } else if (res.status === 413) {
+          friendly = "Your message was too large. Please shorten your question and try again.";
+        } else {
+          try {
+            const errJson = (await res.json()) as { detail?: string };
+            if (errJson.detail) friendly = errJson.detail;
+          } catch {
+            // Keep default friendly message
+          }
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: "assistant",
+            content: friendly,
+            isError: true,
+          },
+        ]);
+        return;
+      }
+
+      const data = (await res.json()) as ChatResponse;
+      const isRefusal =
+        (data.flags || []).some((flag) => REFUSAL_FLAGS.has(flag)) ||
+        data.answer.trim() === "I couldn't find this in the documents.";
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `asst-${Date.now()}`,
+          role: "assistant",
+          content: data.answer,
+          sources: data.sources || [],
+          flags: data.flags || [],
+          latencyMs: data.latency_ms,
+          runId: data.run_id,
+          feedbackScore: null,
+          isRefusal,
+        },
+      ]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "assistant",
+          content:
+            "Connection interrupted before a response arrived. Please check your connection and try again.",
+          isError: true,
+        },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function handleFeedback(messageId: string, runId: string | null | undefined, score: 0 | 1) {
+    setMessages((prev) =>
+      prev.map((msg) => (msg.id === messageId ? { ...msg, feedbackScore: score } : msg))
+    );
+
+    if (!runId) return;
+    try {
+      await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_id: runId, score }),
+      });
+    } catch {
+      // Non-blocking feedback submission
+    }
+  }
+
+  function toggleChip(chipKey: string) {
+    setExpandedChips((prev) => ({ ...prev, [chipKey]: !prev[chipKey] }));
+  }
+
+  function clearChat() {
+    setMessages([]);
+    setExpandedChips({});
+    setInput("");
+    inputRef.current?.focus();
+  }
+
+  function getRefusalLabel(flags?: string[]): string {
+    if (!flags || flags.length === 0) return "Policy notice";
+    if (flags.includes("low_retrieval_score") || flags.includes("not_found_in_context")) {
+      return "Not found in the documents";
+    }
+    if (flags.includes("prompt_injection") || flags.includes("prompt_injection_llm")) {
+      return "Request declined";
+    }
+    if (flags.includes("legal_medical_advice") || flags.includes("off_topic")) {
+      return "Outside assistant scope";
+    }
+    return "Policy notice";
+  }
+
+  return (
+    <>
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={() => onOpenChange(true)}
+          aria-label="Open Brightwave Help Assistant"
+          data-testid="chat-launcher"
+          className="fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full bg-teal-700 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-teal-900/25 transition hover:-translate-y-0.5 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+        >
+          <MessageSquareText className="h-5 w-5" aria-hidden="true" />
+          <span>Ask Policy Assistant</span>
+        </button>
+      )}
+
+      {isOpen && (
+        <section
+          role="dialog"
+          aria-label="Brightwave Help Assistant Chat"
+          data-testid="chat-panel"
+          className="fixed inset-0 z-50 flex flex-col bg-white shadow-2xl dark:bg-slate-900 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[560px] sm:w-[380px] sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800"
+        >
+          {/* Header */}
+          <header className="flex items-start justify-between gap-2 border-b border-slate-200 bg-slate-900 px-4 py-3 text-white sm:rounded-t-2xl dark:border-slate-800 dark:bg-slate-950">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                <h2 className="truncate text-sm font-semibold">Brightwave Help Assistant</h2>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-300">
+                Demo using fictional company documents
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={clearChat}
+                title="Clear chat"
+                aria-label="Clear chat"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
+              >
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                title="Close chat"
+                aria-label="Close chat"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          {/* Messages */}
+          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+            {messages.length === 0 && (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-teal-200/70 bg-teal-50/70 p-3 text-xs leading-relaxed text-slate-700 dark:border-teal-900/60 dark:bg-teal-950/30 dark:text-slate-300">
+                  <div className="mb-1 flex items-center gap-1.5 font-semibold text-teal-800 dark:text-teal-300">
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Policy-Grounded Answers Only</span>
+                  </div>
+                  Ask about Brightwave HR or IT/Security policies. Every answer cites its exact
+                  handbook file and page number.
+                </div>
+                <div>
+                  <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Suggested questions
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SUGGESTED_QUESTIONS.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => void sendMessage(q)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:border-teal-500 hover:bg-teal-50/60 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-teal-400"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {messages.map((msg) => {
+              if (msg.role === "user") {
+                return (
+                  <div key={msg.id} className="flex justify-end">
+                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-teal-700 px-3.5 py-2.5 text-sm text-white shadow-sm dark:bg-teal-600">
+                      {msg.content}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (msg.isError) {
+                return (
+                  <div key={msg.id} className="flex justify-start">
+                    <div className="max-w-[90%] rounded-2xl rounded-bl-sm border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                      {msg.content}
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={msg.id} className="flex flex-col items-start gap-1.5">
+                  <div
+                    className={
+                      msg.isRefusal
+                        ? "max-w-[92%] rounded-2xl rounded-bl-sm border border-amber-200/90 bg-amber-50/80 px-3.5 py-2.5 text-sm text-slate-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
+                        : "max-w-[92%] rounded-2xl rounded-bl-sm border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-100"
+                    }
+                  >
+                    {msg.isRefusal && (
+                      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                        {msg.flags?.includes("prompt_injection") ? (
+                          <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{getRefusalLabel(msg.flags)}</span>
+                      </div>
+                    )}
+                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                  </div>
+
+                  {/* Source chips */}
+                  {msg.sources && msg.sources.length > 0 && (
+                    <div className="w-full max-w-[92%] space-y-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {msg.sources.map((src, idx) => {
+                          const chipKey = `${msg.id}-${src.chunk_id}-${idx}`;
+                          const expanded = !!expandedChips[chipKey];
+                          return (
+                            <button
+                              key={chipKey}
+                              type="button"
+                              onClick={() => toggleChip(chipKey)}
+                              aria-expanded={expanded}
+                              data-testid="source-chip"
+                              className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-medium text-teal-900 transition hover:border-teal-400 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
+                            >
+                              <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span className="max-w-[175px] truncate font-mono">
+                                {src.file}
+                              </span>
+                              <span>p.{src.page}</span>
+                              {expanded ? (
+                                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {msg.sources.map((src, idx) => {
+                        const chipKey = `${msg.id}-${src.chunk_id}-${idx}`;
+                        if (!expandedChips[chipKey]) return null;
+                        return (
+                          <div
+                            key={`${chipKey}-snippet`}
+                            className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-600 shadow-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                          >
+                            <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <span className="font-mono">
+                                {src.file} · Page {src.page}
+                              </span>
+                              <span>Score {src.score.toFixed(2)}</span>
+                            </div>
+                            <p className="leading-relaxed">{src.snippet}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Feedback & latency */}
+                  <div className="flex items-center gap-2 pl-1 text-[11px] text-slate-400">
+                    <button
+                      type="button"
+                      onClick={() => void handleFeedback(msg.id, msg.runId, 1)}
+                      aria-label="Thumbs up"
+                      aria-pressed={msg.feedbackScore === 1}
+                      className={`rounded p-1 transition hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                        msg.feedbackScore === 1
+                          ? "text-teal-700 dark:text-teal-400"
+                          : "text-slate-400 hover:text-slate-600"
+                      }`}
+                    >
+                      <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleFeedback(msg.id, msg.runId, 0)}
+                      aria-label="Thumbs down"
+                      aria-pressed={msg.feedbackScore === 0}
+                      className={`rounded p-1 transition hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                        msg.feedbackScore === 0
+                          ? "text-rose-600 dark:text-rose-400"
+                          : "text-slate-400 hover:text-slate-600"
+                      }`}
+                    >
+                      <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    {typeof msg.latencyMs === "number" && (
+                      <span>{Math.round(msg.latencyMs)} ms</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {isLoading && (
+              <div className="flex justify-start" aria-live="polite" aria-label="Assistant is typing">
+                <div className="flex items-center gap-1.5 rounded-2xl rounded-bl-sm border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-700 dark:bg-slate-800">
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-teal-600 [animation-delay:-0.2s]" />
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-teal-600 [animation-delay:-0.1s]" />
+                  <span className="h-2 w-2 animate-bounce rounded-full bg-teal-600" />
+                </div>
+              </div>
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Input */}
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void sendMessage();
+            }}
+            className="border-t border-slate-200 p-3 dark:border-slate-800"
+          >
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 focus-within:border-teal-600 focus-within:ring-1 focus-within:ring-teal-600 dark:border-slate-700 dark:bg-slate-800/80">
+              <input
+                ref={inputRef}
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Ask about HR or IT security policy..."
+                aria-label="Policy question input"
+                maxLength={1000}
+                disabled={isLoading}
+                className="w-full bg-transparent py-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={isLoading || !input.trim()}
+                aria-label="Send message"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-700 text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-teal-500 dark:text-slate-950"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+    </>
+  );
+}

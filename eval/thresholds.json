@@ -1,0 +1,25 @@
+{
+  "retriever": {
+    "hit_at_k": 0.80,
+    "contextual_recall": 0.70,
+    "contextual_precision": 0.70,
+    "contextual_relevancy": 0.65
+  },
+  "generator": {
+    "faithfulness": 0.80,
+    "answer_relevancy": 0.75
+  },
+  "pipeline": {
+    "contextual_recall": 0.70,
+    "contextual_precision": 0.70,
+    "contextual_relevancy": 0.65,
+    "faithfulness": 0.80,
+    "answer_relevancy": 0.75,
+    "policy_correctness": 0.75,
+    "citation_quality": 0.75,
+    "safe_refusal": 0.85
+  },
+  "application": {
+    "p95_latency_ms": 8000
+  }
+}

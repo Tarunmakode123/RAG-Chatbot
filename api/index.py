@@ -1,0 +1,203 @@
+"""FastAPI application entrypoint for Vercel serverless functions and local development."""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+
+from fastapi import FastAPI, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.rag.config import Settings, get_settings  # noqa: E402
+from src.rag.graph import run_pipeline  # noqa: E402
+from src.rag.logging_utils import log_event, submit_langsmith_feedback  # noqa: E402
+from src.rag.models import (  # noqa: E402
+    ChatRequest,
+    ChatResponse,
+    FeedbackRequest,
+    FeedbackResponse,
+)
+from src.rag.retriever import load_cached_retriever  # noqa: E402
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe per-IP sliding-window rate limiter (stateless-friendly per instance)."""
+
+    def __init__(self, max_requests: int, window_seconds: int = 60) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def allow(self, client_ip: str) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds) for the given client IP."""
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            bucket = self._hits[client_ip]
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                retry_after = max(1, int(self.window_seconds - (now - bucket[0])) + 1)
+                return False, retry_after
+            bucket.append(now)
+            return True, 0
+
+
+def _client_ip(request: Request) -> str:
+    """Extract client IP from X-Forwarded-For or socket peer address."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def create_app(custom_settings: Settings | None = None) -> FastAPI:
+    """Construct and configure the FastAPI application."""
+    settings = custom_settings or get_settings()
+    limiter = SlidingWindowRateLimiter(max_requests=settings.rate_limit_per_minute, window_seconds=60)
+
+    application = FastAPI(
+        title="Brightwave Help Assistant API",
+        version="1.0.0",
+        docs_url="/api/docs" if settings.app_env == "dev" else None,
+        redoc_url=None,
+    )
+
+    application.state.settings = settings
+    application.state.rate_limiter = limiter
+    application.state.retriever_override = None
+    application.state.genai_client_override = None
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
+
+    @application.middleware("http")
+    async def enforce_request_limits(request: Request, call_next):
+        cfg: Settings = application.state.settings
+
+        if request.method in {"POST", "PUT", "PATCH"}:
+            content_length = request.headers.get("content-length")
+            if content_length and content_length.isdigit() and int(content_length) > cfg.max_request_bytes:
+                return JSONResponse(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    content={"detail": "Request payload is too large."},
+                )
+            body = await request.body()
+            if len(body) > cfg.max_request_bytes:
+                return JSONResponse(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    content={"detail": "Request payload is too large."},
+                )
+
+        if request.url.path in {"/api/chat", "/api/feedback"} and request.method == "POST":
+            ip = _client_ip(request)
+            allowed, retry_after = application.state.rate_limiter.allow(ip)
+            if not allowed:
+                log_event("rate_limit_exceeded", path=request.url.path, retry_after=retry_after)
+                return JSONResponse(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Retry-After": str(retry_after)},
+                    content={"detail": "Too many requests. Please wait a moment and try again."},
+                )
+
+        return await call_next(request)
+
+    @application.exception_handler(Exception)
+    async def calm_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        log_event(
+            "unhandled_api_error",
+            path=request.url.path,
+            error_type=type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": "Something went wrong while processing your request. Please try again."},
+        )
+
+    @application.get("/api/health")
+    def health() -> dict[str, object]:
+        """Health check reporting index readiness without exposing sensitive config."""
+        cfg: Settings = application.state.settings
+        total_chunks = 0
+        index_loaded = False
+        try:
+            retriever = application.state.retriever_override or load_cached_retriever(str(cfg.index_path))
+            total_chunks = len(retriever.chunks)
+            index_loaded = total_chunks > 0
+        except FileNotFoundError:
+            index_loaded = False
+
+        return {
+            "status": "ok",
+            "index_loaded": index_loaded,
+            "total_chunks": total_chunks,
+            "env": cfg.app_env,
+        }
+
+    @application.post("/api/chat", response_model=ChatResponse)
+    def chat(payload: ChatRequest) -> ChatResponse:
+        """Execute stateless RAG pipeline for a user question and return cited answer."""
+        cfg: Settings = application.state.settings
+        response = run_pipeline(
+            payload.question,
+            history=payload.history,
+            settings=cfg,
+            retriever=application.state.retriever_override,
+            genai_client=application.state.genai_client_override,
+        )
+        log_event(
+            "chat_completed",
+            run_id=response.run_id,
+            flags=response.flags,
+            source_count=len(response.sources),
+            latency_ms=response.latency_ms,
+        )
+        return response
+
+    @application.post("/api/feedback", response_model=FeedbackResponse)
+    def feedback(payload: FeedbackRequest) -> FeedbackResponse:
+        """Record thumbs up/down feedback on a LangSmith run and log structured telemetry."""
+        cfg: Settings = application.state.settings
+        sent = False
+        try:
+            sent = submit_langsmith_feedback(
+                run_id=payload.run_id,
+                score=payload.score,
+                comment=payload.comment,
+                settings=cfg,
+            )
+        except Exception as exc:  # noqa: BLE001
+            log_event("feedback_langsmith_error", run_id=payload.run_id, error_type=type(exc).__name__)
+
+        log_event(
+            "user_feedback_recorded",
+            run_id=payload.run_id,
+            score=payload.score,
+            langsmith_synced=sent,
+        )
+        return FeedbackResponse(
+            status="recorded" if sent else "logged_locally",
+            run_id=payload.run_id,
+            score=payload.score,
+        )
+
+    return application
+
+
+app = create_app()

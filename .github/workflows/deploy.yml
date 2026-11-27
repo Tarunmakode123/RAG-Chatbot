@@ -1,0 +1,57 @@
+name: Deploy to Vercel
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+jobs:
+  deploy:
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel@latest
+
+      - name: Pull Vercel environment
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build Vercel artifacts
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Check Python serverless function bundle size
+        run: |
+          if [ -d ".vercel/output/functions/api/index.func" ]; then
+            SIZE_MB=$(du -sm .vercel/output/functions/api/index.func | cut -f1)
+            echo "Python serverless function uncompressed size: ${SIZE_MB} MB (limit: 500 MB)"
+            if [ "$SIZE_MB" -ge 500 ]; then
+              echo "ERROR: Python function exceeds Vercel 500 MB limit!"
+              exit 1
+            fi
+          fi
+
+      - name: Deploy prebuilt to Vercel production
+        id: deploy
+        run: |
+          URL=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Deployed to $URL"
+
+      - name: Post-deploy smoke test (/api/health and /api/chat)
+        env:
+          DEPLOY_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          curl -fsS "${DEPLOY_URL}/api/health"
+          curl -fsS -X POST "${DEPLOY_URL}/api/chat" \
+            -H "Content-Type: application/json" \
+            -d '{"question":"How many days of annual leave do employees receive?","history":[]}'

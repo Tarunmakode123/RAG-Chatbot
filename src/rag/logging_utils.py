@@ -1,0 +1,141 @@
+"""Structured JSON logging and LangSmith privacy-safe tracing utilities."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from functools import lru_cache
+from typing import Any
+
+from src.rag.config import Settings, get_settings
+from src.rag.guardrails import redact_pii_in_data
+
+_SENSITIVE_KEY_FRAGMENTS = ("api_key", "token", "secret", "password", "authorization")
+
+
+def _strip_secrets(obj: Any) -> Any:
+    """Recursively mask secret-looking dictionary keys before logging."""
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for key, value in obj.items():
+            if any(frag in str(key).lower() for frag in _SENSITIVE_KEY_FRAGMENTS):
+                cleaned[key] = "[REDACTED_SECRET]"
+            else:
+                cleaned[key] = _strip_secrets(value)
+        return cleaned
+    if isinstance(obj, list):
+        return [_strip_secrets(item) for item in obj]
+    return obj
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Format log records as single-line JSON with PII and secret redaction."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": self.formatTime(record, datefmt="%Y-%m-%dT%H:%M:%S%z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": redact_pii_in_data(record.getMessage()),
+        }
+        extra_data = getattr(record, "structured_data", None)
+        if isinstance(extra_data, dict):
+            payload.update(redact_pii_in_data(_strip_secrets(extra_data)))
+        return json.dumps(payload, default=str)
+
+
+def configure_logging(level: int = logging.INFO) -> logging.Logger:
+    """Configure root/package JSON logger safely without duplicating handlers."""
+    logger = logging.getLogger("brightwave")
+    logger.setLevel(level)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(JsonLogFormatter())
+        logger.addHandler(handler)
+        logger.propagate = False
+    return logger
+
+
+def log_event(event: str, **fields: Any) -> None:
+    """Emit a structured JSON event log with automatic PII and secret scrubbing."""
+    logger = configure_logging()
+    logger.info(event, extra={"structured_data": {"event": event, **fields}})
+
+
+def sanitize_langsmith_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """LangSmith hide/process hook: scrub raw PII and secret keys before trace upload."""
+    sanitized = redact_pii_in_data(_strip_secrets(payload))
+    return sanitized if isinstance(sanitized, dict) else {"value": sanitized}
+
+
+def configure_langsmith_env(settings: Settings | None = None) -> None:
+    """Sync LangSmith environment variables from Settings for LangGraph/LangSmith SDK."""
+    cfg = settings or get_settings()
+    if cfg.langsmith_tracing and cfg.langsmith_api_key:
+        os.environ["LANGSMITH_TRACING"] = "true"
+        os.environ["LANGSMITH_API_KEY"] = cfg.langsmith_api_key
+        os.environ["LANGSMITH_PROJECT"] = cfg.langsmith_project
+    else:
+        os.environ["LANGSMITH_TRACING"] = "false"
+
+
+@lru_cache(maxsize=2)
+def _cached_langsmith_client(api_key: str) -> Any:
+    """Return a cached LangSmith Client configured with PII-redacting privacy hooks."""
+    from langsmith import Client
+
+    return Client(
+        api_key=api_key,
+        anonymizer=sanitize_langsmith_payload,
+        hide_inputs=sanitize_langsmith_payload,
+        hide_outputs=sanitize_langsmith_payload,
+    )
+
+
+def get_langsmith_client(settings: Settings | None = None) -> Any | None:
+    """Return configured LangSmith Client when tracing/API key is enabled, else None."""
+    cfg = settings or get_settings()
+    if not cfg.langsmith_api_key:
+        return None
+    return _cached_langsmith_client(cfg.langsmith_api_key)
+
+
+def flush_langsmith(client: Any | None = None) -> None:
+    """Flush queued LangSmith traces before a serverless handler exits."""
+    if client is not None and hasattr(client, "flush"):
+        try:
+            client.flush()
+        except Exception:  # noqa: BLE001 - telemetry flush must never crash responses
+            pass
+
+    try:
+        from langchain_core.tracers.langchain import wait_for_all_tracers
+
+        wait_for_all_tracers()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def submit_langsmith_feedback(
+    *,
+    run_id: str,
+    score: int,
+    comment: str | None = None,
+    settings: Settings | None = None,
+) -> bool:
+    """Attach thumbs-up/down feedback (1/0) to a LangSmith run."""
+    client = get_langsmith_client(settings)
+    if client is None:
+        return False
+
+    clean_comment = redact_pii_in_data(comment) if comment else None
+    client.create_feedback(
+        run_id=run_id,
+        key="user_thumbs",
+        score=score,
+        comment=clean_comment,
+    )
+    flush_langsmith(client)
+    return True
