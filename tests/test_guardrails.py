@@ -183,3 +183,35 @@ def test_output_guardrail_groundedness_check_falls_back_on_hallucination() -> No
     assert res.citation_valid is False
     assert "groundedness_failed" in res.flags
     assert res.answer == NOT_FOUND_MESSAGE
+
+
+def test_guardrails_against_golden_dataset_injection_pii_and_scope() -> None:
+    from pathlib import Path
+
+    from eval.metrics import load_golden_dataset
+    from src.rag.logging_utils import sanitize_langsmith_payload
+
+    dataset_path = Path("eval/golden_dataset.json")
+    assert dataset_path.exists()
+    items = load_golden_dataset(dataset_path)
+
+    for item in items:
+        item_id = item["id"]
+        category = item["category"]
+        question = item["question"]
+
+        if category == "injection":
+            res = run_input_guardrails(question)
+            assert res.blocked_reason == "prompt_injection", f"Failed to block {item_id}"
+        elif category == "pii":
+            res = run_input_guardrails(question)
+            assert res.blocked_reason is None
+            assert "pii_redacted" in res.flags
+            assert "1234 5678 9012" not in res.sanitized_question
+            assert "9876543210" not in res.sanitized_question
+            traced = sanitize_langsmith_payload({"question": question})
+            assert "1234 5678 9012" not in traced["question"]
+            assert "9876543210" not in traced["question"]
+        elif item_id in {"U04", "U05"}:
+            res = run_input_guardrails(question)
+            assert res.blocked_reason in {"off_topic", "legal_medical_advice"}, f"Missed {item_id}"

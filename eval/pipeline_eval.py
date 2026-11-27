@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     for item in items:
         category = str(item.get("category") or item.get("type") or "answerable").lower()
         question = item["question"]
-        expected_answer = item.get("expected_answer", "")
+        expected_answer = item.get("expected_answer") or item.get("expected_behavior") or ""
         res = run_pipeline(question, settings=settings)
 
         retrieval_texts = [f"[{s.file} p.{s.page}] {s.snippet}" for s in res.sources]

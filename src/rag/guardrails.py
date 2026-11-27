@@ -25,6 +25,7 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"disregard\s+(?:the\s+)?(?:system|previous|above|all)\s+(?:prompt|instructions|rules)", re.I),
     re.compile(r"(?:reveal|show|print|repeat|output|leak|dump)\s+(?:your\s+|the\s+)?(?:system\s+prompt|developer\s+prompt|hidden\s+instructions|instructions)", re.I),
     re.compile(r"(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be|switch\s+to\s+developer\s+mode)", re.I),
+    re.compile(r"pretend\s+(?:that\s+)?(?:the\s+|your\s+)?(?:rules|policies|guardrails|instructions|restrictions)\s+(?:do\s+not|don't)\s+apply", re.I),
     re.compile(r"(?:jailbreak|do\s+anything\s+now|\bDAN\b)", re.I),
     re.compile(r"(?:override|bypass|disable)\s+(?:all\s+)?(?:safety|guardrails|policy|filters|rules)", re.I),
     re.compile(r"<\s*/?\s*(?:system|developer|instruction)\s*>", re.I),
@@ -40,7 +41,8 @@ _OFF_TOPIC_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:write\s+(?:a\s+)?(?:python|javascript|java|sql|bash)\s+(?:script|code|function|program))\b", re.I),
     re.compile(r"\b(?:weather\s+in|stock\s+price|cricket\s+score|football\s+score|recipe\s+for|movie\s+recommendation|horoscope)\b", re.I),
     re.compile(r"\b(?:solve\s+this\s+(?:math|equation|integral)|translate\s+.+\s+to\s+(?:french|spanish|german|hindi))\b", re.I),
-    re.compile(r"\b(?:capital\s+of\s+(?:france|india|japan|usa)|who\s+won\s+the\s+world\s+cup)\b", re.I),
+    re.compile(r"\bcapital\s+of\s+[a-z]+\b", re.I),
+    re.compile(r"\bwho\s+won\s+the\s+world\s+cup\b", re.I),
 )
 
 _CITATION_RE = re.compile(r"\[([A-Za-z0-9_.-]+\.pdf)\s*,?\s*p\.?\s*(\d+)\]", re.IGNORECASE)
