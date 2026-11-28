@@ -20,6 +20,7 @@ import {
   Users,
 } from "lucide-react";
 import { ChatWidget } from "@/components/ChatWidget";
+import { useTheme } from "@/hooks/useTheme";
 
 const QUICK_PILLS = [
   { label: "Late Grace Period", prompt: "What is the grace period for arriving late?" },
@@ -100,20 +101,11 @@ const TRUST_PILLARS = [
 ];
 
 export function PortalLanding() {
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, toggleTheme] = useTheme();
   const [chatOpen, setChatOpen] = useState(false);
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
   const [heroQuery, setHeroQuery] = useState("");
   const heroInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
-  }, [darkMode]);
 
   useEffect(() => {
     const onShortcut = (event: KeyboardEvent) => {
@@ -195,7 +187,7 @@ export function PortalLanding() {
             </span>
             <button
               type="button"
-              onClick={() => setDarkMode((prev) => !prev)}
+              onClick={toggleTheme}
               aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
               className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 shadow-sm transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >

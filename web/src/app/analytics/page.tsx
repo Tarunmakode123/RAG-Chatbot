@@ -17,6 +17,7 @@ import {
   ThumbsUp,
 } from "lucide-react";
 import { ChatWidget } from "@/components/ChatWidget";
+import { useTheme } from "@/hooks/useTheme";
 
 interface SummaryMetrics {
   total_runs: number;
@@ -93,19 +94,13 @@ function fmtPct(value: number | null | undefined): string {
 }
 
 export default function AnalyticsPage() {
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, toggleTheme] = useTheme();
   const [hours, setHours] = useState(168);
   const [autoSync, setAutoSync] = useState(true);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<AnalyticsPayload | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (darkMode) root.classList.add("dark");
-    else root.classList.remove("dark");
-  }, [darkMode]);
 
   const fetchMetrics = useCallback(
     async (forceRefresh = false) => {
@@ -217,7 +212,7 @@ export default function AnalyticsPage() {
 
             <button
               type="button"
-              onClick={() => setDarkMode((prev) => !prev)}
+              onClick={toggleTheme}
               aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
               className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 shadow-sm transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
