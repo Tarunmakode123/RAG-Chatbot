@@ -18,10 +18,10 @@ import {
 import type { ChatMessage, ChatResponse, ChatTurn } from "@/types/chat";
 
 const SUGGESTED_QUESTIONS = [
-  "How many days of annual leave do employees receive?",
-  "What are the password and MFA requirements?",
-  "What is the policy on remote work and VPN usage?",
+  "What is the grace period for arriving late?",
   "How do I report an IT security incident?",
+  "What are the password and MFA requirements?",
+  "What is the remote work and MDM phone policy?",
 ];
 
 const REFUSAL_FLAGS = new Set([
@@ -224,6 +224,10 @@ export function ChatWidget({
     return "Policy notice";
   }
 
+  function formatShortFileName(file: string): string {
+    return file.replace("Brightwave_", "").replace(".pdf", "");
+  }
+
   return (
     <>
       {!isOpen && (
@@ -232,10 +236,14 @@ export function ChatWidget({
           onClick={() => onOpenChange(true)}
           aria-label="Open Brightwave Help Assistant"
           data-testid="chat-launcher"
-          className="fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-full bg-teal-700 px-5 py-3.5 text-sm font-semibold text-white shadow-lg shadow-teal-900/25 transition hover:-translate-y-0.5 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+          className="group fixed bottom-5 right-5 z-40 flex items-center gap-3 rounded-full border border-teal-600/20 bg-teal-700 px-5 py-3.5 text-sm font-semibold text-white shadow-xl shadow-teal-950/25 transition duration-200 hover:-translate-y-0.5 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 dark:border-teal-400/20 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
         >
-          <MessageSquareText className="h-5 w-5" aria-hidden="true" />
-          <span>Ask Policy Assistant</span>
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-300 dark:bg-slate-900" />
+          </span>
+          <MessageSquareText className="h-4 w-4 transition group-hover:scale-110" aria-hidden="true" />
+          <span>Ask Policy AI</span>
         </button>
       )}
 
@@ -244,14 +252,16 @@ export function ChatWidget({
           role="dialog"
           aria-label="Brightwave Help Assistant Chat"
           data-testid="chat-panel"
-          className="fixed inset-0 z-50 flex flex-col bg-white shadow-2xl dark:bg-slate-900 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[560px] sm:w-[380px] sm:rounded-2xl sm:border sm:border-slate-200 dark:sm:border-slate-800"
+          className="fixed inset-0 z-50 flex flex-col bg-white shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-white/10 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[560px] sm:w-[385px] sm:rounded-2xl"
         >
           {/* Header */}
-          <header className="flex items-start justify-between gap-2 border-b border-slate-200 bg-slate-900 px-4 py-3 text-white sm:rounded-t-2xl dark:border-slate-800 dark:bg-slate-950">
+          <header className="flex items-start justify-between gap-2 border-b border-slate-800 bg-gradient-to-r from-slate-950 via-slate-900 to-teal-950 px-4 py-3.5 text-white sm:rounded-t-2xl">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-                <h2 className="truncate text-sm font-semibold">Brightwave Help Assistant</h2>
+                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                <h2 className="truncate text-sm font-semibold tracking-tight">
+                  Brightwave Help Assistant
+                </h2>
               </div>
               <p className="mt-0.5 text-[11px] text-slate-300">
                 Demo using fictional company documents
@@ -263,7 +273,7 @@ export function ChatWidget({
                 onClick={clearChat}
                 title="Clear chat"
                 aria-label="Clear chat"
-                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-white/10 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -272,7 +282,7 @@ export function ChatWidget({
                 onClick={() => onOpenChange(false)}
                 title="Close chat"
                 aria-label="Close chat"
-                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-white/10 hover:text-white focus:outline-none focus:ring-2 focus:ring-teal-400"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -280,10 +290,10 @@ export function ChatWidget({
           </header>
 
           {/* Messages */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
             {messages.length === 0 && (
-              <div className="space-y-3">
-                <div className="rounded-xl border border-teal-200/70 bg-teal-50/70 p-3 text-xs leading-relaxed text-slate-700 dark:border-teal-900/60 dark:bg-teal-950/30 dark:text-slate-300">
+              <div className="space-y-3.5">
+                <div className="rounded-xl border border-teal-200/80 bg-gradient-to-br from-teal-50/90 to-white p-3.5 text-xs leading-relaxed text-slate-700 dark:border-teal-900/60 dark:from-teal-950/40 dark:to-slate-900 dark:text-slate-300">
                   <div className="mb-1 flex items-center gap-1.5 font-semibold text-teal-800 dark:text-teal-300">
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Policy-Grounded Answers Only</span>
@@ -292,16 +302,16 @@ export function ChatWidget({
                   handbook file and page number.
                 </div>
                 <div>
-                  <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Suggested questions
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Try asking
                   </p>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="space-y-1.5">
                     {SUGGESTED_QUESTIONS.map((q) => (
                       <button
                         key={q}
                         type="button"
                         onClick={() => void sendMessage(q)}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left text-xs text-slate-700 transition hover:border-teal-500 hover:bg-teal-50/60 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-teal-400"
+                        className="block w-full rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-left text-xs font-medium text-slate-700 transition hover:border-teal-500 hover:bg-teal-50/70 dark:border-slate-700/80 dark:bg-slate-800/70 dark:text-slate-200 dark:hover:border-teal-400"
                       >
                         {q}
                       </button>
@@ -315,7 +325,7 @@ export function ChatWidget({
               if (msg.role === "user") {
                 return (
                   <div key={msg.id} className="flex justify-end">
-                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-teal-700 px-3.5 py-2.5 text-sm text-white shadow-sm dark:bg-teal-600">
+                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-teal-700 px-3.5 py-2.5 text-sm leading-relaxed text-white shadow-sm dark:bg-teal-600">
                       {msg.content}
                     </div>
                   </div>
@@ -325,7 +335,7 @@ export function ChatWidget({
               if (msg.isError) {
                 return (
                   <div key={msg.id} className="flex justify-start">
-                    <div className="max-w-[90%] rounded-2xl rounded-bl-sm border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                    <div className="max-w-[92%] rounded-2xl rounded-bl-sm border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs leading-relaxed text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
                       {msg.content}
                     </div>
                   </div>
@@ -337,8 +347,8 @@ export function ChatWidget({
                   <div
                     className={
                       msg.isRefusal
-                        ? "max-w-[92%] rounded-2xl rounded-bl-sm border border-amber-200/90 bg-amber-50/80 px-3.5 py-2.5 text-sm text-slate-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
-                        : "max-w-[92%] rounded-2xl rounded-bl-sm border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-100"
+                        ? "max-w-[93%] rounded-2xl rounded-bl-sm border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100"
+                        : "max-w-[93%] rounded-2xl rounded-bl-sm border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/90 dark:text-slate-100"
                     }
                   >
                     {msg.isRefusal && (
@@ -356,7 +366,7 @@ export function ChatWidget({
 
                   {/* Source chips */}
                   {msg.sources && msg.sources.length > 0 && (
-                    <div className="w-full max-w-[92%] space-y-1.5">
+                    <div className="w-full max-w-[93%] space-y-1.5">
                       <div className="flex flex-wrap gap-1.5">
                         {msg.sources.map((src, idx) => {
                           const chipKey = `${msg.id}-${src.chunk_id}-${idx}`;
@@ -367,18 +377,21 @@ export function ChatWidget({
                               type="button"
                               onClick={() => toggleChip(chipKey)}
                               aria-expanded={expanded}
+                              title={`${src.file} (Page ${src.page})`}
                               data-testid="source-chip"
-                              className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-medium text-teal-900 transition hover:border-teal-400 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50/90 px-2.5 py-1 text-[11px] font-medium text-teal-900 transition hover:border-teal-400 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
                             >
                               <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              <span className="max-w-[175px] truncate font-mono">
-                                {src.file}
+                              <span className="max-w-[140px] truncate font-mono">
+                                {formatShortFileName(src.file)}
                               </span>
-                              <span>p.{src.page}</span>
+                              <span className="rounded bg-teal-700/10 px-1 py-0.5 font-semibold dark:bg-teal-400/10">
+                                p.{src.page}
+                              </span>
                               {expanded ? (
-                                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
                               ) : (
-                                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
                               )}
                             </button>
                           );
@@ -393,11 +406,13 @@ export function ChatWidget({
                             key={`${chipKey}-snippet`}
                             className="rounded-xl border border-slate-200 bg-white p-2.5 text-xs text-slate-600 shadow-sm dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
                           >
-                            <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              <span className="font-mono">
-                                {src.file} · Page {src.page}
+                            <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              <span className="truncate font-mono">
+                                {src.file} · p.{src.page}
                               </span>
-                              <span>Score {src.score.toFixed(2)}</span>
+                              <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] dark:bg-slate-800">
+                                {src.score.toFixed(2)}
+                              </span>
                             </div>
                             <p className="leading-relaxed">{src.snippet}</p>
                           </div>
@@ -435,7 +450,7 @@ export function ChatWidget({
                       <ThumbsDown className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     {typeof msg.latencyMs === "number" && (
-                      <span>{Math.round(msg.latencyMs)} ms</span>
+                      <span className="font-mono text-[10px]">{Math.round(msg.latencyMs)} ms</span>
                     )}
                   </div>
                 </div>
@@ -460,9 +475,9 @@ export function ChatWidget({
               event.preventDefault();
               void sendMessage();
             }}
-            className="border-t border-slate-200 p-3 dark:border-slate-800"
+            className="border-t border-slate-200 bg-slate-50/60 p-3 sm:rounded-b-2xl dark:border-slate-800 dark:bg-slate-950/50"
           >
-            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 focus-within:border-teal-600 focus-within:ring-1 focus-within:ring-teal-600 dark:border-slate-700 dark:bg-slate-800/80">
+            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-sm focus-within:border-teal-600 focus-within:ring-1 focus-within:ring-teal-600 dark:border-slate-700 dark:bg-slate-900">
               <input
                 ref={inputRef}
                 type="text"
@@ -482,6 +497,10 @@ export function ChatWidget({
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
               </button>
+            </div>
+            <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-slate-400">
+              <span>Enter to send · Esc to close</span>
+              <span>{input.length}/1000</span>
             </div>
           </form>
         </section>
