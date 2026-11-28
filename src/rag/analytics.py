@@ -1,0 +1,284 @@
+"""Live LangSmith telemetry aggregation and Before/After benchmark loader."""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from src.rag.config import Settings, get_settings
+from src.rag.logging_utils import get_langsmith_client
+
+BENCHMARK_DIR = Path("data/benchmarks")
+_METRICS_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_CACHE_TTL_SECONDS = 10.0
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    """Pure-Python linear-interpolated percentile (keeps runtime free of numpy)."""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return round(ordered[0], 2)
+    rank = (pct / 100.0) * (len(ordered) - 1)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return round(ordered[low], 2)
+    weight = rank - low
+    return round(ordered[low] * (1.0 - weight) + ordered[high] * weight, 2)
+
+
+def estimate_cost_usd(
+    prompt_tokens: int,
+    output_tokens: int,
+    *,
+    input_cost_per_1m: float = 0.15,
+    output_cost_per_1m: float = 0.60,
+) -> float:
+    """Estimate USD cost from token counts and configured per-1M token pricing."""
+    cost = (prompt_tokens / 1_000_000.0) * input_cost_per_1m + (
+        output_tokens / 1_000_000.0
+    ) * output_cost_per_1m
+    return round(cost, 6)
+
+
+def _extract_run_fields(run: Any) -> dict[str, Any]:
+    """Normalize a LangSmith Run object into anonymized metric fields (zero PII)."""
+    extra = getattr(run, "extra", None) or {}
+    metadata = extra.get("metadata") or {}
+    outputs = getattr(run, "outputs", None) or {}
+
+    usage = metadata.get("token_usage") or outputs.get("token_usage") or {}
+    if not isinstance(usage, dict) and isinstance(outputs.get("metadata"), dict):
+        usage = outputs["metadata"].get("token_usage") or {}
+    if not isinstance(usage, dict):
+        usage = {}
+
+    prompt_tokens = int(
+        usage.get("prompt_tokens") or getattr(run, "prompt_tokens", 0) or 0
+    )
+    output_tokens = int(
+        usage.get("output_tokens") or getattr(run, "completion_tokens", 0) or 0
+    )
+    total_tokens = int(
+        usage.get("total_tokens")
+        or getattr(run, "total_tokens", 0)
+        or (prompt_tokens + output_tokens)
+    )
+
+    latency_ms = 0.0
+    start_time = getattr(run, "start_time", None)
+    end_time = getattr(run, "end_time", None)
+    if start_time and end_time:
+        latency_ms = round((end_time - start_time).total_seconds() * 1000.0, 2)
+    elif outputs.get("latency_ms"):
+        latency_ms = float(outputs.get("latency_ms") or 0.0)
+
+    flags = list(metadata.get("flags") or outputs.get("flags") or [])
+    blocked_reason = metadata.get("blocked_reason")
+    if blocked_reason is None and isinstance(outputs.get("metadata"), dict):
+        blocked_reason = outputs["metadata"].get("blocked_reason")
+
+    cache_status = str(metadata.get("cache_status") or "miss")
+    tags = list(getattr(run, "tags", None) or [])
+    feedback_stats = getattr(run, "feedback_stats", None) or {}
+
+    thumbs_score: float | None = None
+    if isinstance(feedback_stats.get("user_thumbs"), dict):
+        avg_val = feedback_stats["user_thumbs"].get("avg")
+        if avg_val is not None:
+            thumbs_score = float(avg_val)
+
+    faithfulness_score: float | None = None
+    if isinstance(feedback_stats.get("online_faithfulness"), dict):
+        avg_val = feedback_stats["online_faithfulness"].get("avg")
+        if avg_val is not None:
+            faithfulness_score = float(avg_val)
+
+    relevancy_score: float | None = None
+    if isinstance(feedback_stats.get("online_answer_relevancy"), dict):
+        avg_val = feedback_stats["online_answer_relevancy"].get("avg")
+        if avg_val is not None:
+            relevancy_score = float(avg_val)
+
+    return {
+        "run_id": str(getattr(run, "id", "")),
+        "timestamp": start_time.isoformat() if start_time else "",
+        "latency_ms": latency_ms,
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+        "error": bool(getattr(run, "error", None)),
+        "blocked": blocked_reason is not None and blocked_reason not in {"greeting", "courtesy"},
+        "blocked_reason": blocked_reason,
+        "quota_blocked": "quota_exceeded" in flags or blocked_reason == "quota_exceeded",
+        "cache_status": cache_status,
+        "flags": flags,
+        "tags": tags,
+        "thumbs_score": thumbs_score,
+        "faithfulness_score": faithfulness_score,
+        "relevancy_score": relevancy_score,
+    }
+
+
+def summarize_normalized_runs(
+    records: list[dict[str, Any]],
+    *,
+    input_cost_per_1m: float = 0.15,
+    output_cost_per_1m: float = 0.60,
+) -> dict[str, Any]:
+    """Aggregate normalized run records into KPI summary metrics."""
+    count = len(records)
+    latencies = [r["latency_ms"] for r in records if r["latency_ms"] > 0]
+    total_prompt = sum(r["prompt_tokens"] for r in records)
+    total_output = sum(r["output_tokens"] for r in records)
+    total_tokens = sum(r["total_tokens"] for r in records)
+    errors = sum(1 for r in records if r["error"])
+    blocked = sum(1 for r in records if r["blocked"])
+    quota_blocked = sum(1 for r in records if r["quota_blocked"])
+    cache_hits = sum(1 for r in records if r["cache_status"] in {"exact", "semantic"})
+
+    thumbs_vals = [r["thumbs_score"] for r in records if r["thumbs_score"] is not None]
+    faith_vals = [r["faithfulness_score"] for r in records if r["faithfulness_score"] is not None]
+    rel_vals = [r["relevancy_score"] for r in records if r["relevancy_score"] is not None]
+
+    est_cost = estimate_cost_usd(
+        total_prompt,
+        total_output,
+        input_cost_per_1m=input_cost_per_1m,
+        output_cost_per_1m=output_cost_per_1m,
+    )
+    avg_tokens = round(total_tokens / count, 1) if count else 0.0
+    cost_per_1k = round((est_cost / count) * 1000.0, 4) if count else 0.0
+
+    return {
+        "total_runs": count,
+        "latency_p50_ms": _percentile(latencies, 50),
+        "latency_p95_ms": _percentile(latencies, 95),
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+        "prompt_tokens": total_prompt,
+        "output_tokens": total_output,
+        "total_tokens": total_tokens,
+        "avg_tokens_per_query": avg_tokens,
+        "estimated_cost_usd": est_cost,
+        "cost_per_1k_queries_usd": cost_per_1k,
+        "error_rate": round(errors / count, 4) if count else 0.0,
+        "guardrail_block_count": blocked,
+        "guardrail_block_rate": round(blocked / count, 4) if count else 0.0,
+        "quota_blocked_count": quota_blocked,
+        "cache_hits": cache_hits,
+        "cache_hit_rate": round(cache_hits / count, 4) if count else 0.0,
+        "thumbs_count": len(thumbs_vals),
+        "thumbs_up_rate": round(sum(thumbs_vals) / len(thumbs_vals), 4) if thumbs_vals else None,
+        "avg_faithfulness": round(sum(faith_vals) / len(faith_vals), 4) if faith_vals else None,
+        "avg_answer_relevancy": round(sum(rel_vals) / len(rel_vals), 4) if rel_vals else None,
+    }
+
+
+def load_saved_benchmarks(benchmark_dir: Path = BENCHMARK_DIR) -> dict[str, Any]:
+    """Load saved v1_baseline.json and v2_advanced.json offline benchmark snapshots if present."""
+    result: dict[str, Any] = {"baseline": None, "advanced": None}
+    for key, filename in (("baseline", "v1_baseline.json"), ("advanced", "v2_advanced.json")):
+        path = benchmark_dir / filename
+        if path.exists():
+            try:
+                result[key] = json.loads(path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                result[key] = None
+    return result
+
+
+def fetch_analytics_snapshot(
+    *,
+    settings: Settings | None = None,
+    hours: int = 168,
+    limit: int = 100,
+    bypass_cache: bool = False,
+) -> dict[str, Any]:
+    """Fetch live telemetry from LangSmith + saved offline benchmark snapshots."""
+    cfg = settings or get_settings()
+    cache_key = (cfg.langsmith_project, hours)
+    now = time.monotonic()
+
+    if not bypass_cache and cache_key in _METRICS_CACHE:
+        cached_at, cached_payload = _METRICS_CACHE[cache_key]
+        if now - cached_at < _CACHE_TTL_SECONDS:
+            return cached_payload
+
+    client = get_langsmith_client(cfg)
+    langsmith_connected = client is not None and bool(cfg.langsmith_api_key)
+    records: list[dict[str, Any]] = []
+    langsmith_error: str | None = None
+
+    if client is not None:
+        try:
+            start_time = datetime.now(UTC) - timedelta(hours=hours)
+            runs = list(
+                client.list_runs(
+                    project_name=cfg.langsmith_project,
+                    is_root=True,
+                    start_time=start_time,
+                    limit=limit,
+                )
+            )
+            records = [_extract_run_fields(r) for r in runs]
+        except Exception as exc:  # noqa: BLE001 - return graceful empty telemetry on API fault
+            langsmith_error = type(exc).__name__
+
+    overall = summarize_normalized_runs(
+        records,
+        input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+        output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+    )
+
+    experiments: dict[str, dict[str, Any]] = {}
+    exp_buckets: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        for tag in rec["tags"]:
+            if tag.startswith("experiment:"):
+                exp_name = tag.split(":", 1)[1]
+                exp_buckets.setdefault(exp_name, []).append(rec)
+    for exp_name, exp_records in exp_buckets.items():
+        experiments[exp_name] = summarize_normalized_runs(
+            exp_records,
+            input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+            output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+        )
+
+    recent_runs = [
+        {
+            "run_id": r["run_id"],
+            "timestamp": r["timestamp"],
+            "latency_ms": r["latency_ms"],
+            "total_tokens": r["total_tokens"],
+            "cache_status": r["cache_status"],
+            "flags": r["flags"],
+            "tags": r["tags"],
+            "error": r["error"],
+            "thumbs_score": r["thumbs_score"],
+        }
+        for r in records[:20]
+    ]
+
+    payload = {
+        "synced_at": datetime.now(UTC).isoformat(),
+        "project": cfg.langsmith_project,
+        "hours": hours,
+        "langsmith_connected": langsmith_connected,
+        "langsmith_error": langsmith_error,
+        "pricing_per_1m_usd": {
+            "input": cfg.gemini_input_cost_per_1m,
+            "output": cfg.gemini_output_cost_per_1m,
+        },
+        "live_summary": overall,
+        "experiments": experiments,
+        "recent_runs": recent_runs,
+        "benchmarks": load_saved_benchmarks(),
+    }
+    _METRICS_CACHE[cache_key] = (now, payload)
+    return payload

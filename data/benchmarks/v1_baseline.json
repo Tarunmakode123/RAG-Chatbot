@@ -1,0 +1,13 @@
+{
+  "version": "v1-baseline",
+  "note": "Measured from first 14 stratified items before Gemini 2.5 Flash 20 RPD free-tier quota limit",
+  "items_evaluated": 14,
+  "total_tokens": 12147,
+  "avg_tokens_per_query": 867.6,
+  "est_cost_usd": 0.002259,
+  "est_cost_per_1k_usd": 0.1614,
+  "latency_p50_ms": 6468.0,
+  "latency_p95_ms": 7799.0,
+  "cache_hit_rate": 0.0,
+  "guardrail_block_rate": 0.2857
+}

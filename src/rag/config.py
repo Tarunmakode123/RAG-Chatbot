@@ -46,10 +46,12 @@ class Settings(BaseSettings):
     enable_llm_injection_check: bool = Field(default=False, alias="ENABLE_LLM_INJECTION_CHECK")
     enable_groundedness_check: bool = Field(default=False, alias="ENABLE_GROUNDEDNESS_CHECK")
 
-    # LangSmith observability
+    # LangSmith observability & cost estimation
     langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
     langsmith_project: str = Field(default="brightwave-rag-dev", alias="LANGSMITH_PROJECT")
+    gemini_input_cost_per_1m: float = Field(default=0.15, alias="GEMINI_INPUT_COST_PER_1M")
+    gemini_output_cost_per_1m: float = Field(default=0.60, alias="GEMINI_OUTPUT_COST_PER_1M")
 
     @property
     def cors_origins_list(self) -> list[str]:

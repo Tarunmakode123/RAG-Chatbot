@@ -43,6 +43,7 @@ interface ChatWidgetProps {
   onOpenChange: (open: boolean) => void;
   queuedPrompt: string | null;
   onConsumeQueuedPrompt: () => void;
+  onResponseReceived?: () => void;
 }
 
 export function ChatWidget({
@@ -50,6 +51,7 @@ export function ChatWidget({
   onOpenChange,
   queuedPrompt,
   onConsumeQueuedPrompt,
+  onResponseReceived,
 }: ChatWidgetProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
@@ -166,6 +168,7 @@ export function ChatWidget({
           isRefusal,
         },
       ]);
+      onResponseReceived?.();
     } catch {
       setMessages((prev) => [
         ...prev,

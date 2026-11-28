@@ -12,7 +12,27 @@ from typing import Any
 from src.rag.config import Settings, get_settings
 from src.rag.guardrails import redact_pii_in_data
 
-_SENSITIVE_KEY_FRAGMENTS = ("api_key", "token", "secret", "password", "authorization")
+_SENSITIVE_KEY_FRAGMENTS = (
+    "api_key",
+    "access_token",
+    "auth_token",
+    "refresh_token",
+    "bearer_token",
+    "vercel_token",
+    "secret",
+    "password",
+    "authorization",
+)
+_SAFE_TOKEN_TELEMETRY_KEYS = {
+    "token_usage",
+    "prompt_tokens",
+    "output_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "remaining_tokens",
+    "used_tokens",
+    "limit_tokens",
+}
 
 
 def _strip_secrets(obj: Any) -> Any:
@@ -20,7 +40,10 @@ def _strip_secrets(obj: Any) -> Any:
     if isinstance(obj, dict):
         cleaned: dict[str, Any] = {}
         for key, value in obj.items():
-            if any(frag in str(key).lower() for frag in _SENSITIVE_KEY_FRAGMENTS):
+            key_lower = str(key).lower()
+            if key_lower not in _SAFE_TOKEN_TELEMETRY_KEYS and any(
+                frag in key_lower for frag in _SENSITIVE_KEY_FRAGMENTS
+            ):
                 cleaned[key] = "[REDACTED_SECRET]"
             else:
                 cleaned[key] = _strip_secrets(value)

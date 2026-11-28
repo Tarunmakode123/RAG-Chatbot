@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.rag.analytics import fetch_analytics_snapshot  # noqa: E402
 from src.rag.config import Settings, get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
 from src.rag.logging_utils import log_event, submit_langsmith_feedback  # noqa: E402
@@ -199,6 +200,17 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             status="recorded" if sent else "logged_locally",
             run_id=payload.run_id,
             score=payload.score,
+        )
+
+    @application.get("/api/metrics")
+    def metrics(hours: int = 168, refresh: bool = False) -> dict[str, object]:
+        """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
+        cfg: Settings = application.state.settings
+        bounded_hours = max(1, min(hours, 720))
+        return fetch_analytics_snapshot(
+            settings=cfg,
+            hours=bounded_hours,
+            bypass_cache=refresh,
         )
 
     return application

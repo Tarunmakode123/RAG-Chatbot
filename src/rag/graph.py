@@ -348,6 +348,7 @@ def run_pipeline(
     retriever: PineconeRetriever | None = None,
     genai_client: genai.Client | None = None,
     enable_guardrails: bool = True,
+    extra_tags: list[str] | None = None,
 ) -> ChatResponse:
     """Execute the stateless RAG pipeline end-to-end with LangSmith tracing and PII scrubbing."""
     cfg = settings or get_settings()
@@ -379,9 +380,11 @@ def run_pipeline(
     run_id: str | None = None
     start = time.perf_counter()
 
+    run_tags = [f"env:{cfg.app_env}"] + list(extra_tags or [])
+
     @traceable(
         name="brightwave_rag_chat",
-        tags=[f"env:{cfg.app_env}"],
+        tags=run_tags,
         project_name=cfg.langsmith_project,
         process_inputs=sanitize_langsmith_payload,
         process_outputs=sanitize_langsmith_payload,
@@ -401,7 +404,7 @@ def run_pipeline(
                     "similarity_threshold": cfg.similarity_threshold,
                 }
             )
-        return graph.invoke(
+        result_state: GraphState = graph.invoke(
             {
                 "question": payload["question"],
                 "history": clean_history,
@@ -409,6 +412,16 @@ def run_pipeline(
                 "flags": pre_flags,
             }
         )
+        if current_run is not None:
+            current_run.add_metadata(
+                {
+                    "token_usage": result_state.get("token_usage", {}),
+                    "flags": result_state.get("flags", []),
+                    "blocked_reason": result_state.get("blocked_reason"),
+                    "cache_status": "miss",
+                }
+            )
+        return result_state
 
     try:
         tracing_enabled = bool(cfg.langsmith_tracing and cfg.langsmith_api_key)
@@ -416,7 +429,7 @@ def run_pipeline(
             enabled=tracing_enabled,
             project_name=cfg.langsmith_project,
             client=ls_client,
-            tags=[f"env:{cfg.app_env}"],
+            tags=run_tags,
         ):
             final_state = _invoke_traced(pre_input)
     finally:

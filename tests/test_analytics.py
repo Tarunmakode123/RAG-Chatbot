@@ -1,0 +1,115 @@
+"""Unit tests for LangSmith telemetry aggregation and /api/metrics endpoint."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from api.index import create_app
+from src.rag.analytics import (
+    estimate_cost_usd,
+    fetch_analytics_snapshot,
+    summarize_normalized_runs,
+)
+from src.rag.config import Settings
+
+
+def test_estimate_cost_and_summarize_runs() -> None:
+    cost = estimate_cost_usd(1_000_000, 500_000, input_cost_per_1m=0.15, output_cost_per_1m=0.60)
+    assert cost == 0.45
+
+    records = [
+        {
+            "run_id": "r1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "latency_ms": 1000.0,
+            "prompt_tokens": 800,
+            "output_tokens": 100,
+            "total_tokens": 900,
+            "error": False,
+            "blocked": False,
+            "quota_blocked": False,
+            "cache_status": "miss",
+            "flags": [],
+            "tags": ["experiment:v1-baseline"],
+            "thumbs_score": 1.0,
+            "faithfulness_score": 0.9,
+            "relevancy_score": 0.95,
+        },
+        {
+            "run_id": "r2",
+            "timestamp": "2026-01-01T00:01:00Z",
+            "latency_ms": 20.0,
+            "prompt_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0,
+            "error": False,
+            "blocked": False,
+            "quota_blocked": False,
+            "cache_status": "semantic",
+            "flags": ["cache_hit"],
+            "tags": ["experiment:v2-advanced"],
+            "thumbs_score": 1.0,
+            "faithfulness_score": 1.0,
+            "relevancy_score": 0.9,
+        },
+    ]
+    summary = summarize_normalized_runs(records)
+    assert summary["total_runs"] == 2
+    assert summary["total_tokens"] == 900
+    assert summary["avg_tokens_per_query"] == 450.0
+    assert summary["cache_hits"] == 1
+    assert summary["cache_hit_rate"] == 0.5
+    assert summary["thumbs_up_rate"] == 1.0
+    assert summary["avg_faithfulness"] == 0.95
+
+
+def test_fetch_analytics_snapshot_from_mock_langsmith(
+    tmp_path: Path, monkeypatch
+) -> None:
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    fake_runs = [
+        SimpleNamespace(
+            id="run-1111",
+            start_time=t0,
+            end_time=t0 + timedelta(milliseconds=500),
+            error=None,
+            tags=["env:prod", "experiment:v1-baseline"],
+            feedback_stats={"user_thumbs": {"avg": 1.0}},
+            extra={
+                "metadata": {
+                    "token_usage": {"prompt_tokens": 700, "output_tokens": 50, "total_tokens": 750},
+                    "flags": [],
+                    "cache_status": "miss",
+                }
+            },
+            outputs={},
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+        )
+    ]
+
+    class FakeClient:
+        def list_runs(self, **kwargs: object):
+            return iter(fake_runs)
+
+    monkeypatch.setattr("src.rag.analytics.get_langsmith_client", lambda cfg: FakeClient())
+    monkeypatch.setattr("src.rag.analytics.BENCHMARK_DIR", tmp_path)
+
+    settings = Settings(
+        _env_file=None,
+        LANGSMITH_API_KEY="ls-test",
+        LANGSMITH_PROJECT="brightwave-test",
+    )
+    payload = fetch_analytics_snapshot(settings=settings, hours=24, bypass_cache=True)
+    assert payload["langsmith_connected"] is True
+    assert payload["live_summary"]["total_runs"] == 1
+    assert payload["live_summary"]["total_tokens"] == 750
+    assert "v1-baseline" in payload["experiments"]
+
+    app = create_app(settings)
+    metrics_fn = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/metrics")
+    api_res = metrics_fn(hours=24, refresh=True)
+    assert api_res["live_summary"]["total_runs"] == 1
