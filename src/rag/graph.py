@@ -141,6 +141,11 @@ def build_rag_graph(
     def retrieve_node(state: GraphState) -> GraphState:
         active_retriever = _get_retriever()
         query = state.get("sanitized_question", "")
+        history = state.get("history", [])
+        if history and len(query.split()) <= 7:
+            prior_user_msgs = [t.content for t in history if t.role == "user"]
+            if prior_user_msgs:
+                query = f"{prior_user_msgs[-1]} {query}"
         api_key = cfg.require_api_key()
         embed_model = cfg.require_embed_model()
         contexts = active_retriever.retrieve(

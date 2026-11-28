@@ -47,6 +47,25 @@ _OFF_TOPIC_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _CITATION_RE = re.compile(r"\[([A-Za-z0-9_.-]+\.pdf)\s*,?\s*p\.?\s*(\d+)\]", re.IGNORECASE)
 
+_GREETING_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|hii+|namaste|howdy|good\s+(?:morning|afternoon|evening))(?:\s+(?:there|assistant|bot|brightwave))?[!.,?]*$",
+    re.IGNORECASE,
+)
+_COURTESY_RE = re.compile(
+    r"^(?:thanks?(?:\s+you)?|thank\s+you(?:\s+so\s+much)?|thx|ty|ok(?:ay)?|got\s+it|bye|goodbye|see\s+you)[!.,?]*$",
+    re.IGNORECASE,
+)
+
+GREETING_RESPONSE_MESSAGE = (
+    "Hello! I'm Brightwave Help Assistant. Ask me anything about Brightwave's HR Policy Handbook "
+    "or IT & Security Policy, and I'll answer with exact file and page citations."
+)
+
+COURTESY_RESPONSE_MESSAGE = (
+    "You're welcome! Let me know if you have any other questions about Brightwave's HR or "
+    "IT & Security policies."
+)
+
 _PROMPT_LEAK_MARKERS: tuple[str, ...] = (
     "<<<untrusted_policy_context>>>",
     "found_in_context",
@@ -197,6 +216,26 @@ def run_input_guardrails(
             pii_found=pii_found,
             blocked_reason="input_too_long",
             refusal_message=LENGTH_REFUSAL_MESSAGE.format(max_chars=max_input_chars),
+            flags=flags,
+        )
+
+    if _GREETING_RE.match(sanitized):
+        flags.append("greeting")
+        return InputGuardrailResult(
+            sanitized_question=sanitized,
+            pii_found=pii_found,
+            blocked_reason="greeting",
+            refusal_message=GREETING_RESPONSE_MESSAGE,
+            flags=flags,
+        )
+
+    if _COURTESY_RE.match(sanitized):
+        flags.append("courtesy")
+        return InputGuardrailResult(
+            sanitized_question=sanitized,
+            pii_found=pii_found,
+            blocked_reason="courtesy",
+            refusal_message=COURTESY_RESPONSE_MESSAGE,
             flags=flags,
         )
 
