@@ -67,12 +67,15 @@ def generate_structured(
     client: genai.Client | None = None,
 ) -> LLMResult[TModel]:
     """Call Gemini with JSON schema enforcement, validating with Pydantic and retrying once."""
+    from google.genai import types
+
     if client is None:
         from google import genai as google_genai
 
-        client = google_genai.Client(api_key=api_key)
-
-    from google.genai import types
+        client = google_genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(api_version="v1beta"),
+        )
 
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
