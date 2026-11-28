@@ -199,27 +199,52 @@ def extract_pages_from_directory(docs_dir: Path) -> list[PageText]:
     return all_pages
 
 
+_SECTION_HEADING_RE = re.compile(r"^(?:\d+\.\s+[A-Z][^\n]{2,80}|[A-Z][A-Za-z &/,-]{3,60}:?)$")
+
+
+def _extract_page_section_header(page_text: str) -> str:
+    """Detect the first numbered or title-like heading on a page for chunk context enrichment."""
+    for line in page_text.splitlines()[:8]:
+        stripped = line.strip()
+        if not stripped or "Page " in stripped or "(fictional)" in stripped:
+            continue
+        if _SECTION_HEADING_RE.match(stripped):
+            return stripped
+    return ""
+
+
 def chunk_pages(
     pages: list[PageText],
     chunk_size: int = 800,
     chunk_overlap: int = 150,
+    *,
+    enrich_headers: bool = True,
 ) -> list[DocumentChunk]:
-    """Split each PDF page independently into chunks while preserving source file and page."""
+    """Split each PDF page independently into chunks while preserving source file, page, and section."""
     chunks: list[DocumentChunk] = []
     for page_obj in pages:
+        section_header = _extract_page_section_header(page_obj.text) if enrich_headers else ""
+        prefix = f"[{page_obj.source_file} p.{page_obj.page}"
+        if section_header:
+            prefix += f" | {section_header}"
+        prefix += "]\n"
+
+        effective_size = max(100, chunk_size - (len(prefix) if enrich_headers else 0))
+        effective_overlap = min(chunk_overlap, max(0, effective_size - 1))
         splits = recursive_character_split(
             page_obj.text,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
+            chunk_size=effective_size,
+            chunk_overlap=effective_overlap,
         )
         for idx, chunk_text in enumerate(splits):
+            enriched_text = f"{prefix}{chunk_text}" if enrich_headers and not chunk_text.startswith("[") else chunk_text
             chunks.append(
                 DocumentChunk(
                     chunk_id=f"{page_obj.source_file}::p{page_obj.page}::c{idx}",
                     source_file=page_obj.source_file,
                     page=page_obj.page,
                     chunk_index=idx,
-                    text=chunk_text,
+                    text=enriched_text,
                 )
             )
     return chunks

@@ -1,14 +1,16 @@
-"""Stateless LangGraph RAG pipeline with guardrails and LangSmith node spans."""
+"""Stateless LangGraph RAG pipeline with semantic caching, token pruning, guardrails, and LangSmith."""
 
 from __future__ import annotations
 
 import time
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import traceable
 from langsmith.run_helpers import get_current_run_tree, tracing_context
 
+from src.rag.cache import TwoTierSemanticCache
 from src.rag.config import Settings, get_settings
 from src.rag.guardrails import (
     redact_pii,
@@ -24,7 +26,12 @@ from src.rag.logging_utils import (
     sanitize_langsmith_payload,
 )
 from src.rag.models import ChatResponse, ChatTurn, RetrievedChunk, SourceCitation
-from src.rag.retriever import PineconeRetriever, load_cached_retriever
+from src.rag.retriever import (
+    PineconeRetriever,
+    embed_query,
+    load_cached_retriever,
+    prune_and_balance_contexts,
+)
 
 if TYPE_CHECKING:
     from google import genai
@@ -43,6 +50,50 @@ class GraphState(TypedDict, total=False):
     sources: list[SourceCitation]
     flags: list[str]
     token_usage: dict[str, int]
+    cache_status: str
+    query_embedding: list[float]
+    model_used: str
+
+
+@lru_cache(maxsize=2)
+def _cached_semantic_cache(
+    pinecone_api_key: str,
+    index_host: str,
+    cache_namespace: str,
+    cache_version: str,
+    semantic_threshold: float,
+) -> TwoTierSemanticCache:
+    """Reuse TwoTierSemanticCache across warm serverless invocations."""
+    return TwoTierSemanticCache(
+        pinecone_api_key=pinecone_api_key,
+        index_host=index_host,
+        cache_namespace=cache_namespace,
+        cache_version=cache_version,
+        semantic_threshold=semantic_threshold,
+    )
+
+
+def get_semantic_cache(settings: Settings) -> TwoTierSemanticCache | None:
+    """Return configured TwoTierSemanticCache when enabled, else None."""
+    if not settings.enable_semantic_cache:
+        return None
+    pc_key = (
+        ""
+        if settings._is_unset_or_placeholder(settings.pinecone_api_key)
+        else settings.pinecone_api_key.strip()
+    )
+    pc_host = (
+        ""
+        if settings._is_unset_or_placeholder(settings.pinecone_index_host)
+        else settings.pinecone_index_host.strip()
+    )
+    return _cached_semantic_cache(
+        pc_key,
+        pc_host,
+        f"{settings.pinecone_namespace}-cache",
+        settings.cache_version,
+        settings.semantic_cache_threshold,
+    )
 
 
 def _merge_usage(base: dict[str, int], extra: dict[str, int]) -> dict[str, int]:
@@ -65,10 +116,12 @@ def build_rag_graph(
     settings: Settings | None = None,
     retriever: PineconeRetriever | None = None,
     genai_client: genai.Client | None = None,
+    semantic_cache: TwoTierSemanticCache | None = None,
     enable_guardrails: bool = True,
 ) -> Any:
     """Compile the stateless LangGraph StateGraph for policy RAG."""
     cfg = settings or get_settings()
+    active_cache = semantic_cache if semantic_cache is not None else get_semantic_cache(cfg)
 
     def _get_retriever() -> PineconeRetriever:
         if retriever is not None:
@@ -98,6 +151,7 @@ def build_rag_graph(
                 "blocked_reason": None,
                 "flags": prior_flags,
                 "token_usage": {},
+                "cache_status": "miss",
             }
 
         api_key = cfg.google_api_key if not cfg._is_unset_or_placeholder(cfg.google_api_key) else ""
@@ -112,15 +166,40 @@ def build_rag_graph(
         )
         merged_pii = list(dict.fromkeys(prior_pii + result.pii_found))
         merged_flags = list(dict.fromkeys(prior_flags + result.flags))
+
+        # Tier-1 Exact Cache check (only for clean, single-turn, non-PII, allowed questions).
+        if (
+            active_cache is not None
+            and result.blocked_reason is None
+            and not merged_pii
+            and not clean_history
+        ):
+            hit = active_cache.lookup_exact(result.sanitized_question)
+            if hit is not None:
+                merged_flags.append("cache_hit")
+                _attach_span_metadata({"cache_status": "exact", "flags": merged_flags})
+                return {
+                    "question": result.sanitized_question,
+                    "history": clean_history,
+                    "sanitized_question": result.sanitized_question,
+                    "pii_found": merged_pii,
+                    "blocked_reason": None,
+                    "answer": hit.answer,
+                    "sources": hit.sources,
+                    "flags": merged_flags,
+                    "token_usage": result.token_usage,
+                    "cache_status": "exact",
+                }
+
         _attach_span_metadata(
             {
                 "flags": merged_flags,
                 "pii_types": merged_pii,
                 "blocked_reason": result.blocked_reason,
+                "cache_status": "miss",
             }
         )
         updates: GraphState = {
-            # Overwrite raw question so downstream nodes & traces never retain raw PII.
             "question": result.sanitized_question,
             "history": clean_history,
             "sanitized_question": result.sanitized_question,
@@ -128,6 +207,7 @@ def build_rag_graph(
             "blocked_reason": result.blocked_reason,
             "flags": merged_flags,
             "token_usage": result.token_usage,
+            "cache_status": "miss",
         }
         if result.refusal_message is not None:
             updates["answer"] = result.refusal_message
@@ -142,19 +222,45 @@ def build_rag_graph(
         active_retriever = _get_retriever()
         query = state.get("sanitized_question", "")
         history = state.get("history", [])
+        pii_found = state.get("pii_found", [])
+        flags = list(state.get("flags", []))
+
+        retrieval_query = query
         if history and len(query.split()) <= 7:
             prior_user_msgs = [t.content for t in history if t.role == "user"]
             if prior_user_msgs:
-                query = f"{prior_user_msgs[-1]} {query}"
+                retrieval_query = f"{prior_user_msgs[-1]} {query}"
+
         api_key = cfg.require_api_key()
         embed_model = cfg.require_embed_model()
-        contexts = active_retriever.retrieve(
-            query,
+        query_vec = embed_query(
+            retrieval_query,
             api_key=api_key,
-            embed_model=embed_model,
-            top_k=cfg.top_k,
+            model=embed_model,
             client=genai_client,
         )
+
+        # Tier-2 Pinecone Semantic Cache lookup for clean single-turn queries.
+        if active_cache is not None and not history and not pii_found:
+            sem_hit = active_cache.lookup_semantic(query_vec)
+            if sem_hit is not None:
+                if "cache_hit" not in flags:
+                    flags.append("cache_hit")
+                _attach_span_metadata(
+                    {
+                        "cache_status": "semantic",
+                        "cache_similarity": round(sem_hit.similarity, 4),
+                    }
+                )
+                return {
+                    "cache_status": "semantic",
+                    "answer": sem_hit.answer,
+                    "sources": sem_hit.sources,
+                    "flags": flags,
+                    "query_embedding": query_vec,
+                }
+
+        contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
         _attach_span_metadata(
             {
                 "embed_model": embed_model,
@@ -163,7 +269,11 @@ def build_rag_graph(
                 "scores": [round(c.score, 4) for c in contexts],
             }
         )
-        return {"contexts": contexts}
+        return {
+            "contexts": contexts,
+            "query_embedding": query_vec,
+            "cache_status": "miss",
+        }
 
     @traceable(
         name="grade_context",
@@ -171,11 +281,19 @@ def build_rag_graph(
         process_outputs=sanitize_langsmith_payload,
     )
     def grade_context_node(state: GraphState) -> GraphState:
-        contexts = state.get("contexts", [])
+        raw_contexts = state.get("contexts", [])
         flags = list(state.get("flags", []))
-        best_score = max((c.score for c in contexts), default=0.0)
+        best_score = max((c.score for c in raw_contexts), default=0.0)
 
-        if not contexts or best_score < cfg.similarity_threshold:
+        pruned = prune_and_balance_contexts(
+            raw_contexts,
+            max_chunks=cfg.max_context_chunks,
+            score_gap=cfg.context_score_gap,
+            min_threshold=cfg.similarity_threshold,
+            max_chars=cfg.max_context_chars,
+        )
+
+        if not pruned:
             flags.append("low_retrieval_score")
             _attach_span_metadata(
                 {
@@ -188,16 +306,22 @@ def build_rag_graph(
                 "blocked_reason": "not_found",
                 "answer": NOT_FOUND_MESSAGE,
                 "flags": flags,
+                "contexts": [],
             }
+
+        if len(pruned) < len(raw_contexts):
+            flags.append("context_pruned")
 
         _attach_span_metadata(
             {
                 "best_score": round(best_score, 4),
                 "threshold": cfg.similarity_threshold,
                 "passed": True,
+                "kept_chunks": len(pruned),
+                "raw_chunks": len(raw_contexts),
             }
         )
-        return {"blocked_reason": None, "flags": flags}
+        return {"blocked_reason": None, "flags": flags, "contexts": pruned}
 
     @traceable(
         name="generate",
@@ -206,10 +330,19 @@ def build_rag_graph(
     )
     def generate_node(state: GraphState) -> GraphState:
         api_key = cfg.require_api_key()
-        llm_model = cfg.require_llm_model()
         contexts = state.get("contexts", [])
         history = state.get("history", [])
         question = state.get("sanitized_question", "")
+
+        # Confidence-based model routing: use GEMINI_FAST_MODEL on high-confidence single-doc queries.
+        best_score = max((c.score for c in contexts), default=0.0)
+        distinct_files = {c.source_file for c in contexts}
+        use_fast = (
+            not cfg._is_unset_or_placeholder(cfg.gemini_fast_model)
+            and best_score >= 0.68
+            and len(distinct_files) == 1
+        )
+        llm_model = cfg.gemini_fast_model.strip() if use_fast else cfg.require_llm_model()
 
         llm_result = generate_policy_answer(
             question=question,
@@ -220,6 +353,8 @@ def build_rag_graph(
             client=genai_client,
         )
         flags = list(state.get("flags", []))
+        if use_fast:
+            flags.append("fast_model_routed")
         answer = llm_result.data.answer.strip()
         if not llm_result.data.found_in_context or answer == NOT_FOUND_MESSAGE:
             answer = NOT_FOUND_MESSAGE
@@ -234,7 +369,12 @@ def build_rag_graph(
                 "token_usage": llm_result.token_usage,
             }
         )
-        return {"answer": answer, "flags": flags, "token_usage": usage}
+        return {
+            "answer": answer,
+            "flags": flags,
+            "token_usage": usage,
+            "model_used": llm_model,
+        }
 
     @traceable(
         name="output_guardrail",
@@ -247,13 +387,20 @@ def build_rag_graph(
         if not enable_guardrails:
             return {"answer": answer, "flags": flags}
 
+        contexts = state.get("contexts", [])
+        best_score = max((c.score for c in contexts), default=0.0)
+        distinct_files = {c.source_file for c in contexts}
+        run_groundedness = cfg.enable_groundedness_check or (
+            cfg.enable_selective_groundedness and (best_score < 0.65 or len(distinct_files) > 1)
+        )
+
         api_key = cfg.google_api_key if not cfg._is_unset_or_placeholder(cfg.google_api_key) else ""
         llm_model = cfg.gemini_model if not cfg._is_unset_or_placeholder(cfg.gemini_model) else ""
         result = run_output_guardrails(
             answer,
-            contexts=state.get("contexts", []),
+            contexts=contexts,
             blocked_reason=state.get("blocked_reason"),
-            enable_groundedness_check=cfg.enable_groundedness_check,
+            enable_groundedness_check=run_groundedness,
             api_key=api_key,
             llm_model=llm_model,
             client=genai_client,
@@ -278,10 +425,13 @@ def build_rag_graph(
     def respond_node(state: GraphState) -> GraphState:
         answer = state.get("answer", NOT_FOUND_MESSAGE)
         blocked_reason = state.get("blocked_reason")
+        cache_status = state.get("cache_status", "miss")
         contexts = state.get("contexts", [])
 
-        if blocked_reason is not None or answer == NOT_FOUND_MESSAGE:
-            sources: list[SourceCitation] = []
+        if cache_status in {"exact", "semantic"}:
+            sources = list(state.get("sources", []))
+        elif blocked_reason is not None or answer == NOT_FOUND_MESSAGE:
+            sources = []
         else:
             sources = [
                 SourceCitation(
@@ -293,20 +443,39 @@ def build_rag_graph(
                 )
                 for chunk in contexts
             ]
+            if (
+                active_cache is not None
+                and not state.get("pii_found")
+                and not state.get("history")
+            ):
+                active_cache.store(
+                    question=state.get("sanitized_question", ""),
+                    query_embedding=state.get("query_embedding"),
+                    answer=answer,
+                    sources=sources,
+                )
 
         _attach_span_metadata(
             {
                 "source_count": len(sources),
                 "flags": state.get("flags", []),
                 "token_usage": state.get("token_usage", {}),
+                "cache_status": cache_status,
             }
         )
         return {"answer": answer, "sources": sources}
 
-    def route_after_input(state: GraphState) -> Literal["output_guardrail", "retrieve"]:
+    def route_after_input(state: GraphState) -> Literal["output_guardrail", "respond", "retrieve"]:
+        if state.get("cache_status") == "exact":
+            return "respond"
         if state.get("blocked_reason") is not None:
             return "output_guardrail"
         return "retrieve"
+
+    def route_after_retrieve(state: GraphState) -> Literal["respond", "grade_context"]:
+        if state.get("cache_status") == "semantic":
+            return "respond"
+        return "grade_context"
 
     def route_after_grade(state: GraphState) -> Literal["output_guardrail", "generate"]:
         if state.get("blocked_reason") is not None:
@@ -325,9 +494,17 @@ def build_rag_graph(
     builder.add_conditional_edges(
         "input_guardrail",
         route_after_input,
-        {"output_guardrail": "output_guardrail", "retrieve": "retrieve"},
+        {
+            "output_guardrail": "output_guardrail",
+            "respond": "respond",
+            "retrieve": "retrieve",
+        },
     )
-    builder.add_edge("retrieve", "grade_context")
+    builder.add_conditional_edges(
+        "retrieve",
+        route_after_retrieve,
+        {"respond": "respond", "grade_context": "grade_context"},
+    )
     builder.add_conditional_edges(
         "grade_context",
         route_after_grade,
@@ -347,6 +524,7 @@ def run_pipeline(
     settings: Settings | None = None,
     retriever: PineconeRetriever | None = None,
     genai_client: genai.Client | None = None,
+    semantic_cache: TwoTierSemanticCache | None = None,
     enable_guardrails: bool = True,
     extra_tags: list[str] | None = None,
 ) -> ChatResponse:
@@ -358,10 +536,10 @@ def run_pipeline(
         settings=cfg,
         retriever=retriever,
         genai_client=genai_client,
+        semantic_cache=semantic_cache,
         enable_guardrails=enable_guardrails,
     )
 
-    # Pre-sanitize before passing into the traced root span so raw PII never enters LangSmith.
     clean_history = sanitize_history(history or [])
     if enable_guardrails:
         redacted_question, pre_pii_found = redact_pii(
@@ -379,7 +557,6 @@ def run_pipeline(
 
     run_id: str | None = None
     start = time.perf_counter()
-
     run_tags = [f"env:{cfg.app_env}"] + list(extra_tags or [])
 
     @traceable(
@@ -418,7 +595,8 @@ def run_pipeline(
                     "token_usage": result_state.get("token_usage", {}),
                     "flags": result_state.get("flags", []),
                     "blocked_reason": result_state.get("blocked_reason"),
-                    "cache_status": "miss",
+                    "cache_status": result_state.get("cache_status", "miss"),
+                    "model_used": result_state.get("model_used", cfg.gemini_model),
                 }
             )
         return result_state
@@ -446,5 +624,7 @@ def run_pipeline(
             "blocked_reason": final_state.get("blocked_reason"),
             "pii_found": final_state.get("pii_found", []),
             "token_usage": final_state.get("token_usage", {}),
+            "cache_status": final_state.get("cache_status", "miss"),
+            "model_used": final_state.get("model_used", cfg.gemini_model),
         },
     )

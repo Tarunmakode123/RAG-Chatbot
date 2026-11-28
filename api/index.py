@@ -8,7 +8,7 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -26,6 +26,7 @@ from src.rag.models import (  # noqa: E402
     FeedbackRequest,
     FeedbackResponse,
 )
+from src.rag.quota import TokenQuotaManager  # noqa: E402
 from src.rag.retriever import load_cached_retriever  # noqa: E402
 
 
@@ -63,29 +64,46 @@ def _client_ip(request: Request) -> str:
     return "unknown"
 
 
+def _user_quota_key(request: Request | None) -> str:
+    """Resolve user quota key from X-User-Id header or client IP."""
+    if request is None:
+        return "anonymous"
+    user_id = request.headers.get("x-user-id", "").strip()
+    if user_id:
+        return user_id[:128]
+    return _client_ip(request)
+
+
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
     """Construct and configure the FastAPI application."""
     settings = custom_settings or get_settings()
     limiter = SlidingWindowRateLimiter(max_requests=settings.rate_limit_per_minute, window_seconds=60)
+    quota_manager = TokenQuotaManager(
+        daily_limit_tokens=settings.daily_token_quota,
+        upstash_url=settings.upstash_redis_rest_url,
+        upstash_token=settings.upstash_redis_rest_token,
+    )
 
     application = FastAPI(
         title="Brightwave Help Assistant API",
-        version="1.0.0",
+        version="2.0.0",
         docs_url="/api/docs" if settings.app_env == "dev" else None,
         redoc_url=None,
     )
 
     application.state.settings = settings
     application.state.rate_limiter = limiter
+    application.state.quota_manager = quota_manager
     application.state.retriever_override = None
     application.state.genai_client_override = None
+    application.state.semantic_cache_override = None
 
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-User-Id"],
     )
 
     @application.middleware("http")
@@ -155,25 +173,67 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             "env": cfg.app_env,
         }
 
+    @application.get("/api/quota")
+    def quota_status(request: Request) -> dict[str, object]:
+        """Return current user's remaining daily token quota."""
+        mgr: TokenQuotaManager = application.state.quota_manager
+        return mgr.check_available(_user_quota_key(request)).to_dict()
+
     @application.post("/api/chat", response_model=ChatResponse)
-    def chat(payload: ChatRequest) -> ChatResponse:
-        """Execute stateless RAG pipeline for a user question and return cited answer."""
+    def chat(
+        payload: ChatRequest,
+        request: Request,
+        response: Response,
+    ) -> ChatResponse | JSONResponse:
+        """Execute stateless RAG pipeline with per-user token quota enforcement."""
         cfg: Settings = application.state.settings
-        response = run_pipeline(
+        mgr: TokenQuotaManager = application.state.quota_manager
+        user_key = _user_quota_key(request)
+
+        pre_quota = mgr.check_available(user_key)
+        if not pre_quota.allowed:
+            log_event("token_quota_exceeded", user_hash=pre_quota.user_hash)
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={
+                    **pre_quota.to_headers(),
+                    "Retry-After": str(pre_quota.reset_in_seconds),
+                },
+                content={
+                    "detail": (
+                        "Daily token quota reached for this browser session. "
+                        "Please try again after reset."
+                    ),
+                    "quota": pre_quota.to_dict(),
+                },
+            )
+
+        chat_response = run_pipeline(
             payload.question,
             history=payload.history,
             settings=cfg,
             retriever=application.state.retriever_override,
             genai_client=application.state.genai_client_override,
+            semantic_cache=application.state.semantic_cache_override,
         )
+        used_tokens = int((chat_response.metadata.get("token_usage") or {}).get("total_tokens", 0))
+        post_quota = mgr.consume(user_key, used_tokens)
+        chat_response.metadata["quota"] = post_quota.to_dict()
+
+        if response is not None:
+            for h_key, h_val in post_quota.to_headers().items():
+                response.headers[h_key] = h_val
+
         log_event(
             "chat_completed",
-            run_id=response.run_id,
-            flags=response.flags,
-            source_count=len(response.sources),
-            latency_ms=response.latency_ms,
+            run_id=chat_response.run_id,
+            flags=chat_response.flags,
+            source_count=len(chat_response.sources),
+            latency_ms=chat_response.latency_ms,
+            cache_status=chat_response.metadata.get("cache_status"),
+            quota_remaining=post_quota.remaining_tokens,
         )
-        return response
+        return chat_response
 
     @application.post("/api/feedback", response_model=FeedbackResponse)
     def feedback(payload: FeedbackRequest) -> FeedbackResponse:

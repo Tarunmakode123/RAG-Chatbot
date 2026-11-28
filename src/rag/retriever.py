@@ -40,6 +40,57 @@ def embed_query(
     return list(embeddings[0].values)
 
 
+def prune_and_balance_contexts(
+    chunks: list[RetrievedChunk],
+    *,
+    max_chunks: int = 3,
+    score_gap: float = 0.08,
+    min_threshold: float = 0.62,
+    max_chars: int = 1600,
+) -> list[RetrievedChunk]:
+    """Prune low-value trailing chunks while preserving multi-document coverage."""
+    if not chunks:
+        return []
+
+    best_score = chunks[0].score
+    if best_score < min_threshold:
+        return []
+
+    score_floor = max(min_threshold, best_score - score_gap)
+    candidates = [c for c in chunks if c.score >= score_floor]
+    if not candidates:
+        candidates = [chunks[0]]
+
+    # Multi-doc balancing: if a second PDF also cleared the relevance floor, ensure 1 slot for it.
+    selected: list[RetrievedChunk] = [candidates[0]]
+    seen_ids = {candidates[0].chunk_id}
+    distinct_files = {c.source_file for c in candidates}
+
+    if len(distinct_files) > 1 and max_chunks >= 2:
+        for cand in candidates[1:]:
+            if cand.source_file != candidates[0].source_file and cand.chunk_id not in seen_ids:
+                selected.append(cand)
+                seen_ids.add(cand.chunk_id)
+                break
+
+    for cand in candidates[1:]:
+        if len(selected) >= max_chunks:
+            break
+        if cand.chunk_id not in seen_ids:
+            selected.append(cand)
+            seen_ids.add(cand.chunk_id)
+
+    # Enforce character budget while always keeping at least the top chunk.
+    budgeted: list[RetrievedChunk] = []
+    running_chars = 0
+    for idx, chunk in enumerate(selected):
+        if idx == 0 or running_chars + len(chunk.text) <= max_chars:
+            budgeted.append(chunk)
+            running_chars += len(chunk.text)
+
+    return budgeted
+
+
 class PineconeRetriever:
     """Stateless Pinecone REST retriever for serverless policy Q&A."""
 

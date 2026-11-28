@@ -93,7 +93,7 @@ def test_chunk_pages_keeps_file_and_page_isolated() -> None:
         ),
     ]
 
-    chunks = chunk_pages(pages, chunk_size=150, chunk_overlap=20)
+    chunks = chunk_pages(pages, chunk_size=150, chunk_overlap=20, enrich_headers=False)
 
     page1_chunks = [c for c in chunks if c.page == 1]
     page2_chunks = [c for c in chunks if c.page == 2]
@@ -104,6 +104,20 @@ def test_chunk_pages_keeps_file_and_page_isolated() -> None:
     assert page1_chunks[1].chunk_id == "Brightwave_HR_Policy_Handbook.pdf::p1::c1"
     assert page2_chunks[0].chunk_id == "Brightwave_HR_Policy_Handbook.pdf::p2::c0"
     assert all(c.source_file == "Brightwave_HR_Policy_Handbook.pdf" for c in chunks)
+
+    enriched = chunk_pages(
+        [
+            PageText(
+                source_file="HR.pdf",
+                page=2,
+                text="1. Working Hours\nGrace period is 15 minutes.",
+            )
+        ],
+        chunk_size=300,
+        chunk_overlap=20,
+        enrich_headers=True,
+    )
+    assert enriched[0].text.startswith("[HR.pdf p.2 | 1. Working Hours]")
 
 
 def test_extract_pages_from_pdf_and_directory(tmp_path: Path) -> None:

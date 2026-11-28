@@ -110,7 +110,13 @@ def test_api_route_handlers_directly() -> None:
     assert health_data["total_chunks"] == 1
 
     chat_fn = _get_route_fn(app, "/api/chat")
-    chat_res = chat_fn(ChatRequest(question="How many days of annual leave?"))
+    fake_req = SimpleNamespace(headers={"x-user-id": "test-user"}, client=None)
+    fake_resp = SimpleNamespace(headers={})
+    chat_res = chat_fn(
+        ChatRequest(question="How many days of annual leave?"),
+        request=fake_req,
+        response=fake_resp,
+    )
     assert "20 days" in chat_res.answer
     assert chat_res.sources[0].file == "Brightwave_HR_Policy_Handbook.pdf"
 

@@ -15,7 +15,7 @@ import {
   ThumbsUp,
   X,
 } from "lucide-react";
-import type { ChatMessage, ChatResponse, ChatTurn } from "@/types/chat";
+import type { ChatMessage, ChatResponse, ChatTurn, QuotaInfo } from "@/types/chat";
 
 const SUGGESTED_QUESTIONS = [
   "What is the grace period for arriving late?",
@@ -57,14 +57,42 @@ export function ChatWidget({
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [expandedChips, setExpandedChips] = useState<Record<string, boolean>>({});
+  const [quota, setQuota] = useState<QuotaInfo | null>(null);
+  const [clientId, setClientId] = useState<string>("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    try {
+      const existing = window.localStorage.getItem("brightwave_user_id");
+      if (existing) {
+        setClientId(existing);
+      } else {
+        const generated =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `bw-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        window.localStorage.setItem("brightwave_user_id", generated);
+        setClientId(generated);
+      }
+    } catch {
+      setClientId("browser-session");
+    }
+  }, []);
+
+  useEffect(() => {
     if (isOpen) {
       inputRef.current?.focus();
+      if (clientId) {
+        void fetch("/api/quota", { headers: { "X-User-Id": clientId } })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((q: QuotaInfo | null) => {
+            if (q) setQuota(q);
+          })
+          .catch(() => {});
+      }
     }
-  }, [isOpen]);
+  }, [isOpen, clientId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -119,23 +147,27 @@ export function ChatWidget({
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(clientId ? { "X-User-Id": clientId } : {}),
+        },
         body: JSON.stringify({ question, history }),
       });
 
       if (!res.ok) {
         let friendly = "Unable to reach the policy assistant right now. Please try again.";
         if (res.status === 429) {
-          friendly = "You are sending messages too quickly. Please wait a moment and try again.";
+          friendly =
+            "Rate or daily token quota reached for this session. Please wait a moment and try again.";
         } else if (res.status === 413) {
           friendly = "Your message was too large. Please shorten your question and try again.";
-        } else {
-          try {
-            const errJson = (await res.json()) as { detail?: string };
-            if (errJson.detail) friendly = errJson.detail;
-          } catch {
-            // Keep default friendly message
-          }
+        }
+        try {
+          const errJson = (await res.json()) as { detail?: string; quota?: QuotaInfo };
+          if (errJson.detail) friendly = errJson.detail;
+          if (errJson.quota) setQuota(errJson.quota);
+        } catch {
+          // Keep default friendly message
         }
         setMessages((prev) => [
           ...prev,
@@ -150,6 +182,9 @@ export function ChatWidget({
       }
 
       const data = (await res.json()) as ChatResponse;
+      if (data.metadata?.quota) {
+        setQuota(data.metadata.quota);
+      }
       const isRefusal =
         (data.flags || []).some((flag) => REFUSAL_FLAGS.has(flag)) ||
         data.answer.trim() === "I couldn't find this in the documents.";
@@ -291,6 +326,33 @@ export function ChatWidget({
               </button>
             </div>
           </header>
+
+          {/* Daily Token Quota Bar */}
+          {quota && (
+            <div className="border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+              <div className="flex items-center justify-between">
+                <span>Daily token budget</span>
+                <span className="font-mono font-semibold">
+                  {quota.used_tokens.toLocaleString()} / {quota.limit_tokens.toLocaleString()}
+                </span>
+              </div>
+              <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className={`h-full transition-all ${
+                    quota.remaining_tokens <= quota.limit_tokens * 0.15
+                      ? "bg-amber-500"
+                      : "bg-teal-600 dark:bg-teal-400"
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((quota.used_tokens / Math.max(1, quota.limit_tokens)) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Messages */}
           <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
@@ -454,6 +516,11 @@ export function ChatWidget({
                     </button>
                     {typeof msg.latencyMs === "number" && (
                       <span className="font-mono text-[10px]">{Math.round(msg.latencyMs)} ms</span>
+                    )}
+                    {msg.flags?.includes("cache_hit") && (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                        cached · 0 tok
+                      </span>
                     )}
                   </div>
                 </div>

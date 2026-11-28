@@ -31,9 +31,23 @@ class Settings(BaseSettings):
     # Ingestion & retrieval
     chunk_size: int = Field(default=800, alias="CHUNK_SIZE", ge=100, le=4000)
     chunk_overlap: int = Field(default=150, alias="CHUNK_OVERLAP", ge=0, le=2000)
-    top_k: int = Field(default=4, alias="TOP_K", ge=1, le=20)
-    similarity_threshold: float = Field(default=0.35, alias="SIMILARITY_THRESHOLD", ge=0.0, le=1.0)
+    top_k: int = Field(default=6, alias="TOP_K", ge=1, le=20)
+    max_context_chunks: int = Field(default=3, alias="MAX_CONTEXT_CHUNKS", ge=1, le=10)
+    context_score_gap: float = Field(default=0.08, alias="CONTEXT_SCORE_GAP", ge=0.01, le=1.0)
+    max_context_chars: int = Field(default=1600, alias="MAX_CONTEXT_CHARS", ge=400, le=8000)
+    similarity_threshold: float = Field(default=0.62, alias="SIMILARITY_THRESHOLD", ge=0.0, le=1.0)
     docs_dir: Path = Field(default=Path("data/docs"), alias="DOCS_DIR")
+
+    # Token quotas & semantic caching
+    daily_token_quota: int = Field(default=15000, alias="DAILY_TOKEN_QUOTA", ge=100)
+    upstash_redis_rest_url: str = Field(default="", alias="UPSTASH_REDIS_REST_URL")
+    upstash_redis_rest_token: str = Field(default="", alias="UPSTASH_REDIS_REST_TOKEN")
+    enable_semantic_cache: bool = Field(default=True, alias="ENABLE_SEMANTIC_CACHE")
+    semantic_cache_threshold: float = Field(
+        default=0.95, alias="SEMANTIC_CACHE_THRESHOLD", ge=0.5, le=1.0
+    )
+    cache_version: str = Field(default="v2", alias="CACHE_VERSION")
+    gemini_fast_model: str = Field(default="", alias="GEMINI_FAST_MODEL")
 
     # Runtime, CORS & security
     app_env: str = Field(default="dev", alias="APP_ENV")
@@ -45,6 +59,9 @@ class Settings(BaseSettings):
     # Guardrails
     enable_llm_injection_check: bool = Field(default=False, alias="ENABLE_LLM_INJECTION_CHECK")
     enable_groundedness_check: bool = Field(default=False, alias="ENABLE_GROUNDEDNESS_CHECK")
+    enable_selective_groundedness: bool = Field(
+        default=False, alias="ENABLE_SELECTIVE_GROUNDEDNESS"
+    )
 
     # LangSmith observability & cost estimation
     langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")

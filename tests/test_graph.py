@@ -234,6 +234,7 @@ def test_langsmith_trace_receives_no_raw_pii_in_graph(monkeypatch) -> None:
     real_ls = Client(
         api_key="ls-test-key",
         auto_batch_tracing=False,
+        info={},
         anonymizer=sanitize_langsmith_payload,
         hide_inputs=sanitize_langsmith_payload,
         hide_outputs=sanitize_langsmith_payload,

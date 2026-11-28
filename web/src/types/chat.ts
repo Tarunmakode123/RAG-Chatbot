@@ -11,6 +11,15 @@ export interface SourceCitation {
   score: number;
 }
 
+export interface QuotaInfo {
+  user_hash: string;
+  limit_tokens: number;
+  used_tokens: number;
+  remaining_tokens: number;
+  reset_in_seconds: number;
+  allowed: boolean;
+}
+
 export interface ChatResponse {
   answer: string;
   sources: SourceCitation[];
@@ -21,6 +30,9 @@ export interface ChatResponse {
     blocked_reason?: string | null;
     pii_found?: string[];
     token_usage?: Record<string, number>;
+    cache_status?: string;
+    model_used?: string;
+    quota?: QuotaInfo;
   };
 }
 
