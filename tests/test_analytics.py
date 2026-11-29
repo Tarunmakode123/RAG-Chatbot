@@ -114,6 +114,7 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     assert payload["live_summary"]["total_runs"] == 1
     assert payload["live_summary"]["total_tokens"] == 750
     assert payload["latency_distribution"]["ms_500_2000"] == 1
+    assert payload["token_distribution"]["tok_601_1000"] == 1
     assert payload["user_breakdown"][0]["user_hash"] == "user-hash-01"
     assert "v1-baseline" in payload["experiments"]
 

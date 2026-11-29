@@ -249,6 +249,7 @@ def fetch_analytics_snapshot(
     )
 
     lat_buckets = {"under_500ms": 0, "ms_500_2000": 0, "ms_2000_5000": 0, "over_5000ms": 0}
+    tok_buckets = {"zero_tok": 0, "tok_1_600": 0, "tok_601_1000": 0, "over_1000_tok": 0}
     user_buckets: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
         ms = rec["latency_ms"]
@@ -260,6 +261,17 @@ def fetch_analytics_snapshot(
             lat_buckets["ms_2000_5000"] += 1
         else:
             lat_buckets["over_5000ms"] += 1
+
+        tok = rec["total_tokens"]
+        if tok == 0:
+            tok_buckets["zero_tok"] += 1
+        elif tok <= 600:
+            tok_buckets["tok_1_600"] += 1
+        elif tok <= 1000:
+            tok_buckets["tok_601_1000"] += 1
+        else:
+            tok_buckets["over_1000_tok"] += 1
+
         user_buckets.setdefault(rec["user_hash"], []).append(rec)
 
     user_breakdown = [
@@ -321,6 +333,7 @@ def fetch_analytics_snapshot(
         },
         "live_summary": overall,
         "latency_distribution": lat_buckets,
+        "token_distribution": tok_buckets,
         "user_breakdown": user_breakdown,
         "experiments": experiments,
         "recent_runs": recent_runs,

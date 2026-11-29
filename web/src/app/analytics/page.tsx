@@ -93,6 +93,12 @@ interface AnalyticsPayload {
     ms_2000_5000: number;
     over_5000ms: number;
   };
+  token_distribution?: {
+    zero_tok: number;
+    tok_1_600: number;
+    tok_601_1000: number;
+    over_1000_tok: number;
+  };
   user_breakdown?: UserBreakdownRow[];
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
@@ -175,7 +181,9 @@ export default function AnalyticsPage() {
   const afterCost = savedAdvanced?.est_cost_per_1k_usd ?? expAdvanced?.cost_per_1k_queries_usd;
 
   const langsmithUrl = data?.langsmith_project_url || "https://smith.langchain.com";
+  const geminiUsageUrl = "https://aistudio.google.com/usage";
   const dist = data?.latency_distribution;
+  const tokDist = data?.token_distribution;
   const totalRuns = Math.max(1, summary?.total_runs || 0);
 
   function togglePanel(tab: Exclude<DrilldownTab, null>) {
@@ -562,36 +570,138 @@ export default function AnalyticsPage() {
 
         {activePanel === "tokens" && summary && (
           <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Token &amp; Cost Breakdown
-              </h2>
-              <a
-                href={langsmithUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
-              >
-                <span>Verify in LangSmith</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Admin Token &amp; Cost Monitor (All Users &amp; Models)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Exact token counts read from Gemini API{" "}
+                  <code className="font-mono">usage_metadata</code> &amp; synced via LangSmith.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={geminiUsageUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+                >
+                  <span>Verify in Gemini AI Studio</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <a
+                  href={langsmithUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <span>Verify in LangSmith</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
             </div>
-            <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Prompt Tokens</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.prompt_tokens.toLocaleString()}</p>
+
+            {/* 5-Column Token & Cost Strip */}
+            <div className="mt-4 grid gap-3 sm:grid-cols-5">
+              {[
+                { label: "Prompt Tokens", val: summary.prompt_tokens.toLocaleString() },
+                { label: "Output Tokens", val: summary.output_tokens.toLocaleString() },
+                { label: "Total Tokens", val: summary.total_tokens.toLocaleString() },
+                { label: "Avg / Query", val: `${summary.avg_tokens_per_query} tok` },
+                { label: "Est. Cost / 1k", val: `$${summary.cost_per_1k_queries_usd.toFixed(4)}` },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50"
+                >
+                  <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {stat.label}
+                  </span>
+                  <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                    {stat.val}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Token Usage Distribution */}
+            {tokDist && (
+              <div className="mt-5 grid gap-3 sm:grid-cols-4">
+                {[
+                  { label: "0 tok (Cache / Guardrail)", count: tokDist.zero_tok, color: "bg-emerald-500" },
+                  { label: "1–600 tok (Compressed)", count: tokDist.tok_1_600, color: "bg-teal-500" },
+                  { label: "601–1000 tok (Standard)", count: tokDist.tok_601_1000, color: "bg-amber-500" },
+                  { label: "> 1000 tok (Heavy / Multi-Doc)", count: tokDist.over_1000_tok, color: "bg-rose-500" },
+                ].map((bucket) => {
+                  const pct = Math.round((bucket.count / totalRuns) * 100);
+                  return (
+                    <div
+                      key={bucket.label}
+                      className="rounded-xl border border-slate-200/80 p-3 text-xs dark:border-slate-800"
+                    >
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                        <span>{bucket.label}</span>
+                        <span className="font-mono font-bold">{bucket.count}</span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div className={`h-full ${bucket.color}`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Output Tokens</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.output_tokens.toLocaleString()}</p>
+            )}
+
+            {/* Per-User Token & Cost Breakdown */}
+            <div className="mt-6">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  <Users className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                  <span>Per-User Token &amp; Cost Breakdown (Anonymized IDs)</span>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  Rates: ${data?.pricing_per_1m_usd.input}/1M in · ${data?.pricing_per_1m_usd.output}/1M out
+                </span>
               </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Total Tokens</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.total_tokens.toLocaleString()}</p>
-              </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Est. Total Spend</span>
-                <p className="mt-1 font-mono text-lg font-bold">${summary.estimated_cost_usd.toFixed(5)}</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
+                      <th className="py-2 pr-4">User Hash</th>
+                      <th className="py-2 pr-4">Requests</th>
+                      <th className="py-2 pr-4">Prompt</th>
+                      <th className="py-2 pr-4">Output</th>
+                      <th className="py-2 pr-4">Total</th>
+                      <th className="py-2 pr-4">Avg / Query</th>
+                      <th className="py-2 pr-4">Est. Cost</th>
+                      <th className="py-2">Quota Blocks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
+                      <tr>
+                        <td colSpan={8} className="py-4 text-center text-slate-500">
+                          No user token usage recorded in this window yet.
+                        </td>
+                      </tr>
+                    )}
+                    {data?.user_breakdown?.map((u) => (
+                      <tr key={u.user_hash}>
+                        <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                          {u.user_hash}
+                        </td>
+                        <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
+                        <td className="py-2 pr-4 font-mono">{u.prompt_tokens.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono">{u.output_tokens.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono font-semibold">{u.total_tokens.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono">{u.avg_tokens_per_query}</td>
+                        <td className="py-2 pr-4 font-mono">${u.estimated_cost_usd.toFixed(5)}</td>
+                        <td className="py-2 font-mono">{u.quota_blocked_count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </section>
