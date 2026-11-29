@@ -107,6 +107,8 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         embedding_tokens = raw_emb_tok
     elif embedding_calls > 0:
         inputs = getattr(run, "inputs", None) or {}
+        if isinstance(inputs, dict) and isinstance(inputs.get("payload"), dict):
+            inputs = inputs["payload"]
         question_txt = str(inputs.get("question") or "").strip() if isinstance(inputs, dict) else ""
         chars = int(
             usage.get("embedding_chars")
