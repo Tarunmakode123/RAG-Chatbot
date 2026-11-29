@@ -18,6 +18,13 @@ export const metadata: Metadata = {
   title: "Brightwave Technologies Help Portal",
   description:
     "Internal HR and IT/Security policy help portal for Brightwave Technologies Pvt. Ltd. (Demo using fictional company documents).",
+  icons: {
+    icon: [
+      { url: "/logo.svg", type: "image/svg+xml" },
+      { url: "/favicon.ico", sizes: "any" },
+    ],
+    shortcut: "/logo.svg",
+  },
 };
 
 export default function RootLayout({

@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { ChatMessage, ChatResponse, ChatTurn, QuotaInfo } from "@/types/chat";
+import { BrightwaveLogo } from "@/components/BrightwaveLogo";
 
 const SUGGESTED_QUESTIONS = [
   "What is the grace period for arriving late?",
@@ -294,16 +295,19 @@ export function ChatWidget({
         >
           {/* Header */}
           <header className="flex items-start justify-between gap-2 border-b border-slate-800 bg-gradient-to-r from-slate-950 via-slate-900 to-teal-950 px-4 py-3.5 text-white sm:rounded-t-2xl">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-                <h2 className="truncate text-sm font-semibold tracking-tight">
-                  Brightwave Help Assistant
-                </h2>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <BrightwaveLogo size="sm" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  <h2 className="truncate text-sm font-semibold tracking-tight">
+                    Brightwave Help Assistant
+                  </h2>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-300">
+                  Demo using fictional company documents
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
-                Demo using fictional company documents
-              </p>
             </div>
             <div className="flex items-center gap-1">
               <button

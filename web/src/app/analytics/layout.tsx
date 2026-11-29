@@ -5,7 +5,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   ArrowLeft,
-  BarChart3,
   Coins,
   DatabaseZap,
   ExternalLink,
@@ -17,6 +16,7 @@ import {
   Sun,
   Users,
 } from "lucide-react";
+import { BrightwaveLogo } from "@/components/BrightwaveLogo";
 import { AnalyticsProvider, useAnalytics } from "@/context/AnalyticsContext";
 import { ChatWidget } from "@/components/ChatWidget";
 import { useTheme } from "@/hooks/useTheme";
@@ -61,12 +61,13 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Portal</span>
             </Link>
-            <div>
-              <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-                  Brightwave Observability
-                </h1>
+            <div className="flex items-center gap-2.5">
+              <BrightwaveLogo size="sm" />
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                    Brightwave Observability
+                  </h1>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                     data?.langsmith_connected
@@ -88,6 +89,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
                   ? ` · Synced ${new Date(data.synced_at).toLocaleTimeString()}`
                   : ""}
               </p>
+              </div>
             </div>
           </div>
 
