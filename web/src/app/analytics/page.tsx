@@ -648,17 +648,17 @@ export default function AnalyticsPage() {
                         hint: `gemini-embedding-001 (${embTag})`,
                       },
                       {
-                        label: "b. Generator Prompt Tokens",
+                        label: "b.1 Generator Prompt Tokens",
                         val: summary.prompt_tokens.toLocaleString(),
                         hint: "gemini-2.5-flash input",
                       },
                       {
-                        label: "b. Generator Output (Visible)",
+                        label: "b.2 Generator Output (Visible)",
                         val: summary.output_tokens.toLocaleString(),
                         hint: "candidates_token_count",
                       },
                       {
-                        label: "b. Generator Reasoning Tokens",
+                        label: "b.3 Generator Reasoning Tokens",
                         val: reasoningTok.toLocaleString(),
                         hint: "total − (prompt + output)",
                       },
