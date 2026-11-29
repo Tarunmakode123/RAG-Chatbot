@@ -187,6 +187,39 @@ def test_scenario_3_missing_reasoning_and_embedding_metadata_not_fabricated() ->
     assert emb_usage["embedding_tokens"] is None
     assert emb_usage["token_source"] == "unavailable"
 
+    # Mixed runs where one retrieval call lacked embedding_tokens must mark combined RAG incomplete
+    mixed_missing_rag = summarize_normalized_runs(
+        [
+            {
+                "request_id": "m1",
+                "embedding_calls": 1,
+                "embedding_tokens": None,
+                "llm_calls": 1,
+                "prompt_tokens": 544,
+                "output_tokens": 61,
+                "reasoning_tokens": None,
+                "total_tokens": 695,
+                "error": False,
+            },
+            {
+                "request_id": "m2",
+                "embedding_calls": 0,
+                "embedding_tokens": 0,
+                "llm_calls": 0,
+                "prompt_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "total_tokens": 0,
+                "error": False,
+            },
+        ]
+    )
+    assert mixed_missing_rag["embedding_tokens"] is None
+    assert mixed_missing_rag["total_rag_tokens"] is None
+    assert mixed_missing_rag["avg_total_rag_tokens_per_query"] is None
+    assert mixed_missing_rag["avg_generator_tokens_per_query"] == 347.5
+    assert mixed_missing_rag["reconciliation"]["status"] == "incomplete_metadata"
+
 
 def test_scenario_4_duplicate_synchronization_prevented() -> None:
     t0 = datetime(2026, 1, 1, tzinfo=UTC)

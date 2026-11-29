@@ -750,22 +750,22 @@ def summarize_normalized_runs(
 
     # A. Retrieval / Embedding token aggregation (preserve unknown when missing!)
     emb_missing_count = 0
-    emb_known_vals: list[int] = []
+    emb_call_known_vals: list[int] = []
     for r in query_records:
         ec = int(r.get("embedding_calls", 0))
         et = r.get("embedding_tokens")
         if ec > 0 and et is None:
             emb_missing_count += 1
-        elif et is not None:
-            emb_known_vals.append(int(et))
+        elif ec > 0 and et is not None:
+            emb_call_known_vals.append(int(et))
 
-    total_embedding_tokens: int | None = (
-        None if (emb_missing_count > 0 and not emb_known_vals) else sum(emb_known_vals)
-    )
-    if emb_missing_count > 0:
-        embedding_metadata_complete = False
+    embedding_metadata_complete = emb_missing_count == 0
+    if emb_missing_count > 0 and not emb_call_known_vals:
+        total_embedding_tokens: int | None = None
+    elif total_embedding_calls == 0:
+        total_embedding_tokens = 0
     else:
-        embedding_metadata_complete = True
+        total_embedding_tokens = sum(emb_call_known_vals)
 
     # B. Generator / LLM token aggregation (strictly no fabrication of missing fields!)
     prompt_vals = [int(r["prompt_tokens"]) for r in query_records if r.get("prompt_tokens") is not None]
@@ -817,15 +817,15 @@ def summarize_normalized_runs(
         (total_output + total_reasoning) if total_reasoning is not None else None
     )
 
-    # C. Combined RAG usage (only sum when both components are valid/known!)
+    # C. Combined RAG usage (only sum when BOTH components are completely available!)
     total_rag_tokens: int | None = (
         (total_embedding_tokens + total_generator_tokens)
-        if total_embedding_tokens is not None
+        if (total_embedding_tokens is not None and embedding_metadata_complete)
         else None
     )
     combined_input_tokens: int | None = (
         (total_embedding_tokens + total_prompt)
-        if total_embedding_tokens is not None
+        if (total_embedding_tokens is not None and embedding_metadata_complete)
         else None
     )
 
