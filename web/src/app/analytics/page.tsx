@@ -34,14 +34,18 @@ export default function AnalyticsOverviewPage() {
           </div>
           <div className="mt-2.5 flex items-baseline gap-1.5">
             <span className="text-2xl font-bold text-slate-900 dark:text-white">
-              {summary ? combinedTotal.toLocaleString() : "—"}
+              {summary
+                ? (combinedTotal ?? summary.total_tokens).toLocaleString()
+                : "—"}
             </span>
             <span className="text-xs text-slate-500">total tokens</span>
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
             <span className="font-mono">
-              ${summary ? summary.estimated_cost_usd.toFixed(5) : "0.00000"} ·{" "}
-              {summary?.llm_runs ?? 0} LLM runs
+              {summary?.estimated_cost_usd !== null && summary?.estimated_cost_usd !== undefined
+                ? `$${summary.estimated_cost_usd.toFixed(5)}`
+                : "Pricing unavailable"}{" "}
+              · {summary?.llm_runs ?? 0} LLM runs
             </span>
             <span className="inline-flex items-center gap-0.5 font-semibold text-teal-700 group-hover:translate-x-0.5 transition dark:text-teal-400">
               Open <ArrowRight className="h-3 w-3" />
@@ -174,13 +178,21 @@ export default function AnalyticsOverviewPage() {
                     </td>
                     <td className="py-2.5 pr-4 text-slate-600 dark:text-slate-300">{m.role}</td>
                     <td className="py-2.5 pr-4 font-mono">{m.calls}</td>
-                    <td className="py-2.5 pr-4 font-mono">{m.input_tokens.toLocaleString()}</td>
+                    <td className="py-2.5 pr-4 font-mono">
+                      {m.input_tokens !== null && m.input_tokens !== undefined
+                        ? m.input_tokens.toLocaleString()
+                        : "Unavailable"}
+                    </td>
                     <td className="py-2.5 pr-4 font-mono">{m.output_tokens.toLocaleString()}</td>
                     <td className="py-2.5 pr-4 font-mono text-amber-700 dark:text-amber-300">
-                      {m.reasoning_tokens.toLocaleString()}
+                      {m.reasoning_tokens !== null && m.reasoning_tokens !== undefined
+                        ? m.reasoning_tokens.toLocaleString()
+                        : "Unavailable"}
                     </td>
                     <td className="py-2.5 font-mono font-semibold">
-                      {m.total_tokens.toLocaleString()}
+                      {m.total_tokens !== null && m.total_tokens !== undefined
+                        ? m.total_tokens.toLocaleString()
+                        : "Unavailable"}
                     </td>
                   </tr>
                 ))}

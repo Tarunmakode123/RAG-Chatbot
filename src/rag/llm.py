@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Generic, TypeVar
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -33,31 +33,95 @@ SYSTEM_PROMPT = """You are Brightwave Help Assistant for Brightwave Technologies
 
 @dataclass
 class LLMResult(Generic[TModel]):
-    """Structured generation result paired with token usage metadata."""
+    """Structured generation result paired with raw and normalized token usage metadata."""
 
     data: TModel
-    token_usage: dict[str, int]
+    token_usage: dict[str, Any]
+    attempt_records: list[dict[str, Any]] = field(default_factory=list)
 
 
-def _extract_token_usage(response: object) -> dict[str, int]:
-    """Safely extract separate prompt, visible output, reasoning, and total token counts."""
+def _opt_int(obj: object, attr: str) -> int | None:
+    """Return int field if explicitly present (not None), otherwise None (never fabricate 0)."""
+    val = getattr(obj, attr, None)
+    if val is None:
+        return None
+    return int(val)
+
+
+def _extract_modality_details(details: object) -> dict[str, int] | None:
+    """Extract modality token breakdown from prompt_tokens_details / candidates_tokens_details."""
+    if not details or not isinstance(details, (list, tuple)):
+        return None
+    modalities: dict[str, int] = {}
+    for item in details:
+        if isinstance(item, dict):
+            mod = item.get("modality")
+            tok = item.get("token_count") or item.get("tokenCount")
+        else:
+            mod = getattr(item, "modality", None)
+            tok = getattr(item, "token_count", None)
+        if mod is not None and tok is not None:
+            key = str(getattr(mod, "value", mod)).split(".")[-1].upper()
+            modalities[key] = modalities.get(key, 0) + int(tok)
+    return modalities or None
+
+
+def _serialize_raw_usage_metadata(usage: object) -> dict[str, Any]:
+    """Preserve raw Gemini usageMetadata dictionary losslessly for debugging and reconciliation."""
+    if hasattr(usage, "model_dump") and callable(usage.model_dump):
+        try:
+            dumped = usage.model_dump(exclude_none=False)
+            if isinstance(dumped, dict):
+                return dumped
+        except Exception:  # noqa: BLE001
+            pass
+    raw: dict[str, Any] = {}
+    for field_name in (
+        "prompt_token_count",
+        "candidates_token_count",
+        "thoughts_token_count",
+        "total_token_count",
+        "tool_use_prompt_token_count",
+        "cached_content_token_count",
+        "traffic_type",
+    ):
+        val = getattr(usage, field_name, None)
+        if val is not None:
+            raw[field_name] = int(val) if isinstance(val, int) else str(val)
+    p_det = _extract_modality_details(getattr(usage, "prompt_tokens_details", None))
+    c_det = _extract_modality_details(getattr(usage, "candidates_tokens_details", None))
+    if p_det is not None:
+        raw["prompt_tokens_details"] = p_det
+    if c_det is not None:
+        raw["candidates_tokens_details"] = c_det
+    return raw
+
+
+def _extract_token_usage(response: object) -> dict[str, Any]:
+    """Extract authoritative Gemini API usageMetadata fields without fabricating missing fields."""
     usage = getattr(response, "usage_metadata", None)
     if usage is None:
         return {}
-    prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
-    output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
-    total_tokens = int(getattr(usage, "total_token_count", 0) or 0)
-    explicit_thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
-    reasoning_tokens = (
-        explicit_thoughts
-        if explicit_thoughts > 0
-        else max(0, total_tokens - (prompt_tokens + output_tokens))
+    prompt_tokens = _opt_int(usage, "prompt_token_count")
+    output_tokens = _opt_int(usage, "candidates_token_count")
+    reasoning_tokens = _opt_int(usage, "thoughts_token_count")
+    total_tokens = _opt_int(usage, "total_token_count")
+    tool_use_prompt_tokens = _opt_int(usage, "tool_use_prompt_token_count")
+    cached_content_tokens = _opt_int(usage, "cached_content_token_count")
+    prompt_tokens_details = _extract_modality_details(getattr(usage, "prompt_tokens_details", None))
+    candidates_tokens_details = _extract_modality_details(
+        getattr(usage, "candidates_tokens_details", None)
     )
     return {
         "prompt_tokens": prompt_tokens,
         "output_tokens": output_tokens,
         "reasoning_tokens": reasoning_tokens,
-        "total_tokens": total_tokens or (prompt_tokens + output_tokens + reasoning_tokens),
+        "total_tokens": total_tokens,
+        "tool_use_prompt_tokens": tool_use_prompt_tokens,
+        "cached_content_tokens": cached_content_tokens,
+        "prompt_tokens_details": prompt_tokens_details,
+        "candidates_tokens_details": candidates_tokens_details,
+        "raw_usage_metadata": _serialize_raw_usage_metadata(usage),
         "llm_calls": 1,
     }
 
@@ -93,7 +157,9 @@ def generate_structured(
     )
 
     last_error: Exception | None = None
+    attempt_records: list[dict[str, Any]] = []
     for attempt in range(2):
+        response: object | None = None
         try:
             response = client.models.generate_content(
                 model=model,
@@ -107,9 +173,28 @@ def generate_structured(
             usage = _extract_token_usage(response)
             if attempt > 0 and usage:
                 usage["llm_retries"] = attempt
-            return LLMResult(data=parsed, token_usage=usage)
+            attempt_records.append(
+                {
+                    "attempt_number": attempt + 1,
+                    "model": model,
+                    "status": "retried" if attempt > 0 else "success",
+                    "usage": usage,
+                }
+            )
+            return LLMResult(data=parsed, token_usage=usage, attempt_records=attempt_records)
         except (ValidationError, ValueError, RuntimeError) as exc:
             last_error = exc
+            if response is not None:
+                failed_usage = _extract_token_usage(response)
+                if failed_usage:
+                    attempt_records.append(
+                        {
+                            "attempt_number": attempt + 1,
+                            "model": model,
+                            "status": "error",
+                            "usage": failed_usage,
+                        }
+                    )
             logger.warning("Structured LLM call failed (attempt %d/2): %s", attempt + 1, exc)
 
     raise RuntimeError(f"LLM structured output validation failed after retry: {last_error}")

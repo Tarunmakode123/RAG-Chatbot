@@ -60,6 +60,11 @@ export function ChatWidget({
   const [expandedChips, setExpandedChips] = useState<Record<string, boolean>>({});
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
   const [clientId, setClientId] = useState<string>("");
+  const [conversationId, setConversationId] = useState<string>(() =>
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `conv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  );
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -152,7 +157,7 @@ export function ChatWidget({
           "Content-Type": "application/json",
           ...(clientId ? { "X-User-Id": clientId } : {}),
         },
-        body: JSON.stringify({ question, history }),
+        body: JSON.stringify({ question, history, conversation_id: conversationId }),
       });
 
       if (!res.ok) {
@@ -246,6 +251,11 @@ export function ChatWidget({
     setMessages([]);
     setExpandedChips({});
     setInput("");
+    setConversationId(
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `conv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    );
     inputRef.current?.focus();
   }
 

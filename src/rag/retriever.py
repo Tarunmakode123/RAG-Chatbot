@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -17,19 +16,30 @@ if TYPE_CHECKING:
 PINECONE_API_VERSION = "2024-07"
 
 
-def _extract_embed_tokens(response: object, count_result: object | None, query: str) -> int:
-    """Read Gemini embedding input tokens from metadata, count_tokens, or char fallback."""
+def _extract_embed_tokens(
+    response: object, count_result: object | None, query: str
+) -> tuple[int | None, str, dict[str, Any] | None]:
+    """Read Gemini embedding tokens from usageMetadata or count_tokens; return None if unavailable."""
     usage = getattr(response, "usage_metadata", None)
+    raw_meta: dict[str, Any] | None = None
     if usage is not None:
-        tok = int(getattr(usage, "prompt_token_count", 0) or getattr(usage, "total_token_count", 0) or 0)
-        if tok > 0:
-            return tok
+        raw_meta = {}
+        for k in ("prompt_token_count", "total_token_count", "billable_character_count"):
+            v = getattr(usage, k, None)
+            if v is not None:
+                raw_meta[k] = int(v)
+        tok = getattr(usage, "prompt_token_count", None)
+        if tok is None:
+            tok = getattr(usage, "total_token_count", None)
+        if tok is not None:
+            return int(tok), "api_usage_metadata", raw_meta
+
     if count_result is not None:
-        tok = int(getattr(count_result, "total_tokens", 0) or 0)
-        if tok > 0:
-            return tok
-    stripped = query.strip()
-    return max(1, math.ceil(len(stripped) / 4)) if stripped else 0
+        tok = getattr(count_result, "total_tokens", None)
+        if tok is not None:
+            return int(tok), "gemini_count_tokens", raw_meta
+
+    return None, "unavailable", raw_meta
 
 
 def embed_query_with_usage(
@@ -37,7 +47,7 @@ def embed_query_with_usage(
     api_key: str,
     model: str,
     client: genai.Client | None = None,
-) -> tuple[list[float], dict[str, int]]:
+) -> tuple[list[float], dict[str, Any]]:
     """Embed a query and return both its vector and Gemini embedding token/call usage."""
     if client is None:
         from google import genai as google_genai
@@ -75,10 +85,12 @@ def embed_query_with_usage(
     embeddings = response.embeddings or []
     if not embeddings or not embeddings[0].values:
         raise RuntimeError("Gemini embedding API returned an empty query embedding.")
-    embed_tokens = _extract_embed_tokens(response, count_result, query)
+    embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, count_result, query)
     return list(embeddings[0].values), {
         "embedding_calls": 1,
         "embedding_tokens": embed_tokens,
+        "token_source": token_source,
+        "embedding_raw_usage_metadata": raw_meta,
         "embedding_chars": len(query),
     }
 

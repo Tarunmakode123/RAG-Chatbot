@@ -83,10 +83,8 @@ export default function UsersAndBenchmarksPage() {
                 </tr>
               )}
               {data?.user_breakdown?.map((u) => {
-                const uEmb = u.embedding_tokens ?? 0;
-                const uReas =
-                  u.reasoning_tokens ??
-                  Math.max(0, u.total_tokens - (u.prompt_tokens + u.output_tokens));
+                const uEmb = u.embedding_tokens;
+                const uReas = u.reasoning_tokens;
                 return (
                   <tr key={u.user_hash}>
                     <td className="py-2.5 pr-4 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
@@ -96,16 +94,22 @@ export default function UsersAndBenchmarksPage() {
                     <td className="py-2.5 pr-4 font-mono">
                       {Math.round(u.latency_p50_ms)} / {Math.round(u.latency_p95_ms)} ms
                     </td>
-                    <td className="py-2.5 pr-4 font-mono">{uEmb.toLocaleString()}</td>
+                    <td className="py-2.5 pr-4 font-mono">
+                      {uEmb !== null && uEmb !== undefined ? uEmb.toLocaleString() : "Unavailable"}
+                    </td>
                     <td className="py-2.5 pr-4 font-mono">
                       <span className="font-semibold">{u.total_tokens.toLocaleString()}</span>
                       {u.total_tokens > 0 && (
                         <span className="ml-1.5 text-[11px] text-slate-400">
-                          ({u.prompt_tokens}+{u.output_tokens}+{uReas})
+                          ({u.prompt_tokens}+{u.output_tokens}+{uReas ?? "?"})
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-4 font-mono">${u.estimated_cost_usd.toFixed(5)}</td>
+                    <td className="py-2.5 pr-4 font-mono">
+                      {u.estimated_cost_usd !== null && u.estimated_cost_usd !== undefined
+                        ? `$${u.estimated_cost_usd.toFixed(5)}`
+                        : "Unavailable"}
+                    </td>
                     <td className="py-2.5 font-mono">{u.quota_blocked_count}</td>
                   </tr>
                 );
@@ -154,8 +158,8 @@ export default function UsersAndBenchmarksPage() {
             </p>
             <div className="mt-2 flex items-baseline justify-between font-mono">
               <span className="text-lg font-bold text-slate-900 dark:text-white">
-                {beforeCost !== undefined ? `$${beforeCost.toFixed(3)}` : "—"} →{" "}
-                <strong>{afterCost !== undefined ? `$${afterCost.toFixed(3)}` : "—"}</strong>
+                {beforeCost !== undefined && beforeCost !== null ? `$${beforeCost.toFixed(3)}` : "—"} →{" "}
+                <strong>{afterCost !== undefined && afterCost !== null ? `$${afterCost.toFixed(3)}` : "—"}</strong>
               </span>
               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
                 {beforeCost && afterCost ? pctDelta(beforeCost, afterCost) : "Pending"}

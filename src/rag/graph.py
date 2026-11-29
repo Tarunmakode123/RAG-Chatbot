@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+import uuid
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
@@ -26,6 +28,7 @@ from src.rag.logging_utils import (
     sanitize_langsmith_payload,
 )
 from src.rag.models import ChatResponse, ChatTurn, RetrievedChunk, SourceCitation
+from src.rag.pricing import calculate_api_call_cost
 from src.rag.retriever import (
     PineconeRetriever,
     embed_query_with_usage,
@@ -49,11 +52,15 @@ class GraphState(TypedDict, total=False):
     answer: str
     sources: list[SourceCitation]
     flags: list[str]
-    token_usage: dict[str, int]
+    token_usage: dict[str, Any]
+    api_usage_records: list[dict[str, Any]]
     retrieval_stats: dict[str, Any]
     cache_status: str
     query_embedding: list[float]
     model_used: str
+    request_id: str
+    conversation_id: str | None
+    user_hash: str | None
 
 
 @lru_cache(maxsize=2)
@@ -97,12 +104,119 @@ def get_semantic_cache(settings: Settings) -> TwoTierSemanticCache | None:
     )
 
 
-def _merge_usage(base: dict[str, int], extra: dict[str, int]) -> dict[str, int]:
-    """Sum token counts across nodes in a single request."""
+_INT_USAGE_KEYS = {
+    "prompt_tokens",
+    "output_tokens",
+    "reasoning_tokens",
+    "total_tokens",
+    "tool_use_prompt_tokens",
+    "cached_content_tokens",
+    "embedding_tokens",
+    "embedding_calls",
+    "llm_calls",
+    "llm_retries",
+    "embedding_chars",
+}
+
+
+def _merge_usage(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """Merge token counts across nodes without coercing missing (None) values to zero."""
     merged = dict(base)
     for key, val in extra.items():
-        merged[key] = merged.get(key, 0) + int(val)
+        if key in _INT_USAGE_KEYS:
+            if val is None:
+                merged.setdefault(key, None)
+                continue
+            existing = merged.get(key)
+            merged[key] = (int(existing) if isinstance(existing, int) else 0) + int(val)
+        elif key in {"prompt_tokens_details", "candidates_tokens_details"}:
+            if isinstance(val, dict):
+                prev = dict(merged.get(key) or {})
+                for mod, cnt in val.items():
+                    prev[mod] = prev.get(mod, 0) + int(cnt)
+                merged[key] = prev
+            else:
+                merged.setdefault(key, None)
+        elif val is not None:
+            merged[key] = val
     return merged
+
+
+def _build_api_usage_record(
+    *,
+    request_id: str,
+    user_id: str,
+    conversation_id: str | None,
+    model: str,
+    api_call_type: Literal["embedding", "generator"],
+    usage: dict[str, Any],
+    attempt_number: int = 1,
+    request_status: Literal["success", "error", "retried"] = "success",
+) -> dict[str, Any]:
+    """Build normalized traceable API usage record matching api_usage_records schema."""
+    if api_call_type == "embedding":
+        cost_info = calculate_api_call_cost(
+            model_name=model,
+            api_call_type="embedding",
+            embedding_tokens=usage.get("embedding_tokens"),
+        )
+        return {
+            "request_id": request_id,
+            "user_id": user_id,
+            "conversation_id": conversation_id,
+            "provider": "google",
+            "model": model,
+            "api_call_type": "embedding",
+            "attempt_number": attempt_number,
+            "request_status": request_status,
+            "raw_usage_metadata": usage.get("embedding_raw_usage_metadata"),
+            "normalized_tokens": {
+                "embedding_tokens": usage.get("embedding_tokens"),
+                "token_source": usage.get("token_source"),
+                "embedding_chars": usage.get("embedding_chars"),
+            },
+            "estimated_cost_usd": cost_info.get("total_cost_usd"),
+            "cost_status": cost_info.get("cost_status"),
+            "pricing_tier": cost_info.get("pricing_tier"),
+            "timestamp": datetime.now(UTC).isoformat(),
+            "sync_source": "gemini_sdk",
+        }
+
+    cost_info = calculate_api_call_cost(
+        model_name=model,
+        api_call_type="generator",
+        prompt_tokens=usage.get("prompt_tokens"),
+        visible_output_tokens=usage.get("output_tokens"),
+        reasoning_tokens=usage.get("reasoning_tokens"),
+        cached_content_tokens=usage.get("cached_content_tokens"),
+        tool_use_prompt_tokens=usage.get("tool_use_prompt_tokens"),
+    )
+    return {
+        "request_id": request_id,
+        "user_id": user_id,
+        "conversation_id": conversation_id,
+        "provider": "google",
+        "model": model,
+        "api_call_type": "generator",
+        "attempt_number": attempt_number,
+        "request_status": request_status,
+        "raw_usage_metadata": usage.get("raw_usage_metadata"),
+        "normalized_tokens": {
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "output_tokens": usage.get("output_tokens"),
+            "reasoning_tokens": usage.get("reasoning_tokens"),
+            "total_tokens": usage.get("total_tokens"),
+            "tool_use_prompt_tokens": usage.get("tool_use_prompt_tokens"),
+            "cached_content_tokens": usage.get("cached_content_tokens"),
+            "prompt_tokens_details": usage.get("prompt_tokens_details"),
+            "candidates_tokens_details": usage.get("candidates_tokens_details"),
+        },
+        "estimated_cost_usd": cost_info.get("total_cost_usd"),
+        "cost_status": cost_info.get("cost_status"),
+        "pricing_tier": cost_info.get("pricing_tier"),
+        "timestamp": datetime.now(UTC).isoformat(),
+        "sync_source": "gemini_sdk",
+    }
 
 
 def _attach_span_metadata(metadata: dict[str, Any]) -> None:
@@ -241,6 +355,17 @@ def build_rag_graph(
             client=genai_client,
         )
         embed_usage = _merge_usage(state.get("token_usage", {}), raw_embed_usage)
+        records = list(state.get("api_usage_records", []))
+        records.append(
+            _build_api_usage_record(
+                request_id=state.get("request_id") or str(uuid.uuid4()),
+                user_id=state.get("user_hash") or "anonymous",
+                conversation_id=state.get("conversation_id"),
+                model=embed_model,
+                api_call_type="embedding",
+                usage=raw_embed_usage,
+            )
+        )
 
         # Tier-2 Pinecone Semantic Cache lookup for clean single-turn queries.
         if active_cache is not None and not history and not pii_found:
@@ -262,6 +387,7 @@ def build_rag_graph(
                     "flags": flags,
                     "query_embedding": query_vec,
                     "token_usage": embed_usage,
+                    "api_usage_records": records,
                 }
 
         contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
@@ -279,6 +405,7 @@ def build_rag_graph(
             "query_embedding": query_vec,
             "cache_status": "miss",
             "token_usage": embed_usage,
+            "api_usage_records": records,
         }
 
     @traceable(
@@ -380,6 +507,35 @@ def build_rag_graph(
                 flags.append("not_found_in_context")
 
         usage = _merge_usage(state.get("token_usage", {}), llm_result.token_usage)
+        records = list(state.get("api_usage_records", []))
+        req_id = state.get("request_id") or str(uuid.uuid4())
+        u_id = state.get("user_hash") or "anonymous"
+        conv_id = state.get("conversation_id")
+        if llm_result.attempt_records:
+            for att in llm_result.attempt_records:
+                records.append(
+                    _build_api_usage_record(
+                        request_id=req_id,
+                        user_id=u_id,
+                        conversation_id=conv_id,
+                        model=llm_model,
+                        api_call_type="generator",
+                        usage=att["usage"],
+                        attempt_number=int(att["attempt_number"]),
+                        request_status=att["status"],
+                    )
+                )
+        elif llm_result.token_usage:
+            records.append(
+                _build_api_usage_record(
+                    request_id=req_id,
+                    user_id=u_id,
+                    conversation_id=conv_id,
+                    model=llm_model,
+                    api_call_type="generator",
+                    usage=llm_result.token_usage,
+                )
+            )
         _attach_span_metadata(
             {
                 "llm_model": llm_model,
@@ -391,6 +547,7 @@ def build_rag_graph(
             "answer": answer,
             "flags": flags,
             "token_usage": usage,
+            "api_usage_records": records,
             "model_used": llm_model,
         }
 
@@ -546,6 +703,8 @@ def run_pipeline(
     enable_guardrails: bool = True,
     extra_tags: list[str] | None = None,
     user_hash: str | None = None,
+    conversation_id: str | None = None,
+    request_id: str | None = None,
 ) -> ChatResponse:
     """Execute the stateless RAG pipeline end-to-end with LangSmith tracing and PII scrubbing."""
     cfg = settings or get_settings()
@@ -575,6 +734,7 @@ def run_pipeline(
     )
 
     run_id: str | None = None
+    fallback_req_id = request_id or str(uuid.uuid4())
     start = time.perf_counter()
     run_tags = [f"env:{cfg.app_env}"] + list(extra_tags or [])
 
@@ -598,20 +758,30 @@ def run_pipeline(
                     "embed_model": cfg.gemini_embed_model,
                     "top_k": cfg.top_k,
                     "similarity_threshold": cfg.similarity_threshold,
+                    "request_id": request_id or run_id,
+                    **({"conversation_id": conversation_id} if conversation_id else {}),
                 }
             )
+        effective_request_id = request_id or run_id or fallback_req_id
         result_state: GraphState = graph.invoke(
             {
                 "question": payload["question"],
                 "history": clean_history,
                 "pii_found": pre_pii_found,
                 "flags": pre_flags,
+                "request_id": effective_request_id,
+                "conversation_id": conversation_id,
+                "user_hash": user_hash,
+                "api_usage_records": [],
             }
         )
         if current_run is not None:
             current_run.add_metadata(
                 {
+                    "request_id": effective_request_id,
+                    **({"conversation_id": conversation_id} if conversation_id else {}),
                     "token_usage": result_state.get("token_usage", {}),
+                    "api_usage_records": result_state.get("api_usage_records", []),
                     "retrieval_stats": result_state.get("retrieval_stats", {}),
                     "source_count": len(result_state.get("sources", [])),
                     "flags": result_state.get("flags", []),
@@ -643,9 +813,12 @@ def run_pipeline(
         latency_ms=latency_ms,
         run_id=run_id,
         metadata={
+            "request_id": final_state.get("request_id", fallback_req_id),
+            "conversation_id": conversation_id,
             "blocked_reason": final_state.get("blocked_reason"),
             "pii_found": final_state.get("pii_found", []),
             "token_usage": final_state.get("token_usage", {}),
+            "api_usage_records": final_state.get("api_usage_records", []),
             "cache_status": final_state.get("cache_status", "miss"),
             "model_used": final_state.get("model_used", cfg.gemini_model),
         },

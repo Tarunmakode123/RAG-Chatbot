@@ -103,6 +103,7 @@ class ChatRequest(BaseModel):
 
     question: str = Field(min_length=1)
     history: list[ChatTurn] = Field(default_factory=list, max_length=8)
+    conversation_id: str | None = Field(default=None, max_length=128)
 
 
 class ChatResponse(BaseModel):

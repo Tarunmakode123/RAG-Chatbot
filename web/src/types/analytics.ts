@@ -1,5 +1,46 @@
+export interface ReconciliationRequestRow {
+  request_id: string;
+  model: string;
+  api_reported_total: number | null;
+  locally_calculated_total: number | null;
+  difference: number | null;
+  status: "matched" | "mismatched" | "incomplete_metadata" | "not_applicable";
+}
+
+export interface ReconciliationSummary {
+  status: "matched" | "mismatched" | "incomplete_metadata" | "not_applicable";
+  matched_count: number;
+  mismatched_count: number;
+  incomplete_count: number;
+  api_reported_total: number | null;
+  locally_calculated_total: number | null;
+  difference: number | null;
+  requests?: ReconciliationRequestRow[];
+}
+
+export interface PricingSpec {
+  provider: string;
+  model_name: string;
+  model_role: "embedding" | "generator";
+  pricing_tier: string;
+  input_price_per_1m: number | null;
+  output_price_per_1m: number | null;
+  reasoning_pricing_treatment:
+    | "output_rate"
+    | "included_in_output"
+    | "not_applicable"
+    | "unknown";
+  cached_input_price_per_1m: number | null;
+  effective_date: string;
+  currency: string;
+}
+
 export interface SummaryMetrics {
   total_runs: number;
+  total_user_queries?: number;
+  total_conversations?: number | null;
+  total_successful_requests?: number;
+  total_failed_requests?: number;
   llm_runs?: number;
   throughput_per_hour?: number;
   latency_min_ms?: number;
@@ -7,23 +48,44 @@ export interface SummaryMetrics {
   latency_p95_ms: number;
   latency_max_ms?: number;
   avg_latency_ms: number;
-  embedding_tokens?: number;
-  embedding_tokens_estimated?: boolean;
+  embedding_tokens: number | null;
+  embedding_metadata_complete?: boolean;
+  embedding_missing_count?: number;
+  avg_embedding_tokens_per_query?: number | null;
   prompt_tokens: number;
-  combined_input_tokens?: number;
   output_tokens: number;
-  reasoning_tokens?: number;
-  gemini_output_tokens?: number;
+  reasoning_tokens: number | null;
+  reasoning_missing_count?: number;
+  gemini_output_tokens?: number | null;
   total_tokens: number;
-  combined_total_tokens?: number;
+  total_generator_tokens?: number;
+  tool_use_prompt_tokens?: number | null;
+  cached_content_tokens?: number | null;
+  input_tokens_by_modality?: Record<string, number> | null;
+  output_tokens_by_modality?: Record<string, number> | null;
+  combined_input_tokens?: number | null;
+  combined_total_tokens?: number | null;
+  total_rag_tokens?: number | null;
   embedding_calls?: number;
+  total_embedding_api_calls?: number;
   llm_calls?: number;
+  total_generator_api_calls?: number;
   total_api_calls?: number;
   llm_retries?: number;
   avg_tokens_per_query: number;
-  avg_tokens_per_llm_run?: number;
-  estimated_cost_usd: number;
-  cost_per_1k_queries_usd: number;
+  avg_generator_tokens_per_query?: number;
+  avg_total_rag_tokens_per_query?: number | null;
+  avg_tokens_per_llm_run?: number | null;
+  reconciliation?: ReconciliationSummary;
+  cost_status?: string;
+  embedding_cost_usd?: number | null;
+  non_cached_input_cost_usd?: number | null;
+  cached_input_cost_usd?: number | null;
+  generator_input_cost_usd?: number | null;
+  generator_output_cost_usd?: number | null;
+  estimated_cost_usd: number | null;
+  verified_billing_cost_usd?: number | null;
+  cost_per_1k_queries_usd: number | null;
   error_count?: number;
   error_rate: number;
   guardrail_block_count: number;
@@ -52,12 +114,15 @@ export interface UserBreakdownRow extends SummaryMetrics {
 export interface ModelBreakdownRow {
   model: string;
   role: string;
+  pricing_tier?: string | null;
+  pricing_available?: boolean;
   calls: number;
-  input_tokens: number;
+  input_tokens: number | null;
   output_tokens: number;
-  reasoning_tokens: number;
-  total_tokens: number;
-  estimated_cost_usd: number;
+  reasoning_tokens: number | null;
+  cached_content_tokens?: number | null;
+  total_tokens: number | null;
+  estimated_cost_usd: number | null;
 }
 
 export interface GovernanceConfig {
@@ -73,18 +138,21 @@ export interface GovernanceConfig {
 
 export interface RecentRun {
   run_id: string;
+  request_id?: string;
+  conversation_id?: string | null;
   run_url?: string;
   user_hash?: string;
   timestamp: string;
   latency_ms: number;
-  embedding_tokens?: number;
-  prompt_tokens?: number;
-  combined_input_tokens?: number;
-  output_tokens?: number;
-  reasoning_tokens?: number;
-  gemini_output_tokens?: number;
+  embedding_tokens?: number | null;
+  prompt_tokens?: number | null;
+  combined_input_tokens?: number | null;
+  output_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  gemini_output_tokens?: number | null;
   total_tokens: number;
-  combined_total_tokens?: number;
+  combined_total_tokens?: number | null;
+  reconciliation_status?: string;
   embedding_calls?: number;
   llm_calls?: number;
   cache_status: string;
@@ -114,6 +182,7 @@ export interface AnalyticsPayload {
   langsmith_connected: boolean;
   langsmith_error: string | null;
   pricing_per_1m_usd: { input: number; output: number };
+  pricing_catalog?: Record<string, PricingSpec>;
   governance?: GovernanceConfig;
   live_summary: SummaryMetrics;
   latency_distribution?: {

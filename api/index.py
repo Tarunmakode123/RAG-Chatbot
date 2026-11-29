@@ -216,8 +216,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             genai_client=application.state.genai_client_override,
             semantic_cache=application.state.semantic_cache_override,
             user_hash=pre_quota.user_hash,
+            conversation_id=payload.conversation_id,
         )
-        used_tokens = int((chat_response.metadata.get("token_usage") or {}).get("total_tokens", 0))
+        used_tokens = int((chat_response.metadata.get("token_usage") or {}).get("total_tokens") or 0)
         post_quota = mgr.consume(user_key, used_tokens)
         chat_response.metadata["quota"] = post_quota.to_dict()
 

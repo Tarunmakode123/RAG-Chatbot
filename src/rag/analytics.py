@@ -1,4 +1,4 @@
-"""Live LangSmith telemetry aggregation and Before/After benchmark loader."""
+"""Live LangSmith & Gemini telemetry aggregation, deduplication, reconciliation, and pricing."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from src.rag.config import Settings, get_settings
 from src.rag.logging_utils import get_langsmith_client
+from src.rag.pricing import MODEL_PRICING_CATALOG, calculate_api_call_cost, get_model_pricing
 
 BENCHMARK_DIR = Path("data/benchmarks")
 _METRICS_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
@@ -33,24 +34,106 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[low] * (1.0 - weight) + ordered[high] * weight, 2)
 
 
+def _opt_int(val: Any) -> int | None:
+    """Preserve None when absent; coerce only explicit integers/numeric strings."""
+    if val is None or isinstance(val, bool):
+        return None
+    return int(val)
+
+
 def estimate_cost_usd(
     prompt_tokens: int,
     output_tokens: int,
     *,
     reasoning_tokens: int = 0,
     embedding_tokens: int = 0,
+    cached_content_tokens: int = 0,
     input_cost_per_1m: float = 0.15,
     output_cost_per_1m: float = 0.60,
+    cached_input_cost_per_1m: float | None = None,
 ) -> float:
-    """Estimate USD cost from embedding input, LLM prompt, visible output, and reasoning tokens."""
-    cost = ((prompt_tokens + embedding_tokens) / 1_000_000.0) * input_cost_per_1m + (
-        (output_tokens + reasoning_tokens) / 1_000_000.0
-    ) * output_cost_per_1m
-    return round(cost, 6)
+    """Estimate USD cost from billable input, cached input, embedding, visible output, and reasoning."""
+    cached = max(0, cached_content_tokens)
+    if cached > 0 and cached_input_cost_per_1m is not None:
+        non_cached_prompt = max(0, prompt_tokens - cached)
+        prompt_cost = (non_cached_prompt / 1_000_000.0) * input_cost_per_1m + (
+            cached / 1_000_000.0
+        ) * cached_input_cost_per_1m
+    else:
+        prompt_cost = (prompt_tokens / 1_000_000.0) * input_cost_per_1m
+
+    emb_cost = (embedding_tokens / 1_000_000.0) * input_cost_per_1m
+    out_cost = ((output_tokens + reasoning_tokens) / 1_000_000.0) * output_cost_per_1m
+    return round(prompt_cost + emb_cost + out_cost, 6)
 
 
-def _extract_run_fields(run: Any) -> dict[str, Any]:
-    """Normalize a LangSmith Run object into anonymized metric fields (zero PII)."""
+def reconcile_generator_tokens(
+    *,
+    prompt_tokens: int | None,
+    visible_output_tokens: int | None,
+    reasoning_tokens: int | None,
+    api_reported_total: int | None,
+    tool_use_prompt_tokens: int | None = None,
+) -> dict[str, Any]:
+    """Reconcile Gemini-reported totalTokenCount vs component sum without inventing values."""
+    if (
+        prompt_tokens is None
+        or visible_output_tokens is None
+        or reasoning_tokens is None
+        or api_reported_total is None
+    ):
+        return {
+            "api_reported_total": api_reported_total,
+            "locally_calculated_total": None,
+            "difference": None,
+            "status": "incomplete_metadata",
+        }
+
+    local_total = (
+        prompt_tokens
+        + visible_output_tokens
+        + reasoning_tokens
+        + (tool_use_prompt_tokens or 0)
+    )
+    diff = api_reported_total - local_total
+    return {
+        "api_reported_total": api_reported_total,
+        "locally_calculated_total": local_total,
+        "difference": diff,
+        "status": "matched" if diff == 0 else "mismatched",
+    }
+
+
+def _merge_modality_maps(target: dict[str, int], source: Any) -> None:
+    if not isinstance(source, dict):
+        return
+    for k, v in source.items():
+        if v is not None:
+            target[str(k)] = target.get(str(k), 0) + int(v)
+
+
+def deduplicate_api_usage_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate raw/synchronized API call records by (provider, request_id, api_call_type, attempt)."""
+    seen: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+    for rec in records:
+        provider = str(rec.get("provider") or "google").lower()
+        req_id = str(rec.get("request_id") or rec.get("run_id") or "")
+        call_type = str(rec.get("api_call_type") or "generator")
+        attempt = int(rec.get("attempt_number") or 1)
+        key = (provider, req_id, call_type, attempt)
+        if key not in seen:
+            seen[key] = dict(rec)
+        else:
+            # Prefer record that preserves richer raw_usage_metadata without summing twice.
+            existing = seen[key]
+            if existing.get("raw_usage_metadata") is None and rec.get("raw_usage_metadata") is not None:
+                seen[key] = dict(rec)
+    return list(seen.values())
+
+
+def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[str, Any]:
+    """Normalize a LangSmith Run object into traceable anonymized metric fields."""
+    cfg = settings or get_settings()
     extra = getattr(run, "extra", None) or {}
     metadata = extra.get("metadata") or {}
     outputs = getattr(run, "outputs", None) or {}
@@ -61,26 +144,52 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
     if not isinstance(usage, dict):
         usage = {}
 
-    prompt_tokens = int(
-        usage.get("prompt_tokens") or getattr(run, "prompt_tokens", 0) or 0
+    run_id = str(getattr(run, "id", ""))
+    request_id = str(metadata.get("request_id") or run_id)
+    conversation_id_raw = metadata.get("conversation_id") or outputs.get("conversation_id")
+    conversation_id = str(conversation_id_raw) if conversation_id_raw else None
+
+    prompt_tokens = _opt_int(
+        usage["prompt_tokens"]
+        if "prompt_tokens" in usage
+        else getattr(run, "prompt_tokens", None)
     )
-    output_tokens = int(
-        usage.get("output_tokens") or getattr(run, "completion_tokens", 0) or 0
+    output_tokens = _opt_int(
+        usage["output_tokens"]
+        if "output_tokens" in usage
+        else getattr(run, "completion_tokens", None)
     )
-    total_tokens = int(
-        usage.get("total_tokens")
-        or getattr(run, "total_tokens", 0)
-        or (prompt_tokens + output_tokens)
+    # Authoritative Gemini totalTokenCount (never overwrite or fabricate).
+    total_tokens = _opt_int(
+        usage["total_tokens"]
+        if "total_tokens" in usage
+        else getattr(run, "total_tokens", None)
     )
-    explicit_reasoning = int(
-        usage.get("reasoning_tokens") or usage.get("thinking_tokens") or 0
+    # Direct thoughtsTokenCount only (no subtraction fallback).
+    if "reasoning_tokens" in usage:
+        reasoning_tokens = _opt_int(usage.get("reasoning_tokens"))
+    elif "thinking_tokens" in usage:
+        reasoning_tokens = _opt_int(usage.get("thinking_tokens"))
+    else:
+        reasoning_tokens = None
+
+    tool_use_prompt_tokens = _opt_int(usage.get("tool_use_prompt_tokens"))
+    cached_content_tokens = _opt_int(usage.get("cached_content_tokens"))
+    prompt_tokens_details = (
+        dict(usage["prompt_tokens_details"])
+        if isinstance(usage.get("prompt_tokens_details"), dict)
+        else None
     )
-    reasoning_tokens = (
-        explicit_reasoning
-        if explicit_reasoning > 0
-        else max(0, total_tokens - (prompt_tokens + output_tokens))
+    candidates_tokens_details = (
+        dict(usage["candidates_tokens_details"])
+        if isinstance(usage.get("candidates_tokens_details"), dict)
+        else None
     )
-    gemini_output_tokens = output_tokens + reasoning_tokens
+    raw_usage_metadata = (
+        dict(usage["raw_usage_metadata"])
+        if isinstance(usage.get("raw_usage_metadata"), dict)
+        else None
+    )
 
     latency_ms = 0.0
     start_time = getattr(run, "start_time", None)
@@ -95,38 +204,182 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
     if blocked_reason is None and isinstance(outputs.get("metadata"), dict):
         blocked_reason = outputs["metadata"].get("blocked_reason")
 
+    has_error = bool(getattr(run, "error", None))
     cache_status = str(metadata.get("cache_status") or "miss")
     if "embedding_calls" in usage or "embedding_calls" in metadata:
         embedding_calls = int(usage.get("embedding_calls") or metadata.get("embedding_calls") or 0)
     else:
-        embedding_calls = 1 if (total_tokens > 0 or cache_status == "semantic") else 0
+        has_gen_tok = (total_tokens or 0) > 0
+        embedding_calls = 1 if (has_gen_tok or cache_status == "semantic") else 0
 
-    raw_emb_tok = int(usage.get("embedding_tokens") or metadata.get("embedding_tokens") or 0)
-    embedding_tokens_estimated = False
-    if raw_emb_tok > 0:
-        embedding_tokens = raw_emb_tok
-    elif embedding_calls > 0:
-        inputs = getattr(run, "inputs", None) or {}
-        if isinstance(inputs, dict) and isinstance(inputs.get("payload"), dict):
-            inputs = inputs["payload"]
-        question_txt = str(inputs.get("question") or "").strip() if isinstance(inputs, dict) else ""
-        chars = int(
-            usage.get("embedding_chars")
-            or metadata.get("embedding_chars")
-            or len(question_txt)
-        )
-        embedding_tokens = max(1, math.ceil(chars / 4)) if chars > 0 else 0
-        embedding_tokens_estimated = embedding_tokens > 0
-    else:
+    if "embedding_tokens" in usage:
+        embedding_tokens = _opt_int(usage.get("embedding_tokens"))
+        token_source = str(usage.get("token_source") or "api_usage_metadata")
+    elif "embedding_tokens" in metadata:
+        embedding_tokens = _opt_int(metadata.get("embedding_tokens"))
+        token_source = str(metadata.get("token_source") or "api_usage_metadata")
+    elif embedding_calls == 0:
+        # Retrieval did not execute (e.g. exact cache or blocked input) -> verified 0 embedding tokens.
         embedding_tokens = 0
+        token_source = "not_executed"
+    else:
+        # Embedding ran without recorded token metadata -> explicit unknown (never fabricate).
+        embedding_tokens = None
+        token_source = "unavailable"
 
     if "llm_calls" in usage or "llm_calls" in metadata:
         llm_calls = int(usage.get("llm_calls") or metadata.get("llm_calls") or 0)
     else:
-        llm_calls = 1 if total_tokens > 0 else 0
+        llm_calls = 1 if (total_tokens or 0) > 0 else 0
 
-    combined_input_tokens = embedding_tokens + prompt_tokens
-    combined_total_tokens = embedding_tokens + total_tokens
+    llm_retries = int(usage.get("llm_retries") or metadata.get("llm_retries") or 0)
+    model_used = str(metadata.get("model_used") or "")
+    embed_model = str(metadata.get("embed_model") or cfg.gemini_embed_model or "gemini-embedding-001")
+    effective_gen_model = model_used or cfg.gemini_model
+
+    # Prefer explicit per-call records attached by pipeline (deduplicated cleanly).
+    raw_api_records = metadata.get("api_usage_records") or []
+    api_usage_records: list[dict[str, Any]] = []
+    if isinstance(raw_api_records, list) and raw_api_records:
+        api_usage_records = deduplicate_api_usage_records(
+            [dict(r) for r in raw_api_records if isinstance(r, dict)]
+        )
+    else:
+        ts_str = start_time.isoformat() if start_time else ""
+        u_id = str(metadata.get("user_hash") or "anonymous")
+        if embedding_calls > 0:
+            emb_cost_res = calculate_api_call_cost(
+                model_name=embed_model,
+                api_call_type="embedding",
+                embedding_tokens=embedding_tokens,
+            )
+            api_usage_records.append(
+                {
+                    "request_id": request_id,
+                    "user_id": u_id,
+                    "conversation_id": conversation_id,
+                    "provider": "google",
+                    "model": embed_model,
+                    "api_call_type": "embedding",
+                    "attempt_number": 1,
+                    "request_status": "error" if has_error else "success",
+                    "raw_usage_metadata": usage.get("embedding_raw_usage_metadata"),
+                    "normalized_tokens": {
+                        "embedding_tokens": embedding_tokens,
+                        "token_source": token_source,
+                    },
+                    "estimated_cost_usd": emb_cost_res["total_cost_usd"],
+                    "cost_status": emb_cost_res["cost_status"],
+                    "pricing_tier": emb_cost_res["pricing_tier"],
+                    "timestamp": ts_str,
+                    "sync_source": "langsmith",
+                }
+            )
+        if llm_calls > 0 or (total_tokens is not None and total_tokens > 0):
+            gen_cost_res = calculate_api_call_cost(
+                model_name=effective_gen_model,
+                api_call_type="generator",
+                prompt_tokens=prompt_tokens,
+                visible_output_tokens=output_tokens,
+                reasoning_tokens=reasoning_tokens,
+                cached_content_tokens=cached_content_tokens,
+                tool_use_prompt_tokens=tool_use_prompt_tokens,
+            )
+            api_usage_records.append(
+                {
+                    "request_id": request_id,
+                    "user_id": u_id,
+                    "conversation_id": conversation_id,
+                    "provider": "google",
+                    "model": effective_gen_model,
+                    "api_call_type": "generator",
+                    "attempt_number": 1,
+                    "request_status": "error" if has_error else ("retried" if llm_retries > 0 else "success"),
+                    "raw_usage_metadata": raw_usage_metadata,
+                    "normalized_tokens": {
+                        "prompt_tokens": prompt_tokens,
+                        "output_tokens": output_tokens,
+                        "reasoning_tokens": reasoning_tokens,
+                        "total_tokens": total_tokens,
+                        "tool_use_prompt_tokens": tool_use_prompt_tokens,
+                        "cached_content_tokens": cached_content_tokens,
+                        "prompt_tokens_details": prompt_tokens_details,
+                        "candidates_tokens_details": candidates_tokens_details,
+                    },
+                    "estimated_cost_usd": gen_cost_res["total_cost_usd"],
+                    "cost_status": gen_cost_res["cost_status"],
+                    "pricing_tier": gen_cost_res["pricing_tier"],
+                    "timestamp": ts_str,
+                    "sync_source": "langsmith",
+                }
+            )
+
+    # Reconciliation ONLY on generator request (never mix embedding into generator reconciliation).
+    has_generator = llm_calls > 0 or (total_tokens is not None and total_tokens > 0)
+    reconciliation = (
+        reconcile_generator_tokens(
+            prompt_tokens=prompt_tokens,
+            visible_output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
+            api_reported_total=total_tokens,
+            tool_use_prompt_tokens=tool_use_prompt_tokens,
+        )
+        if has_generator
+        else {
+            "api_reported_total": None,
+            "locally_calculated_total": None,
+            "difference": None,
+            "status": "not_applicable",
+        }
+    )
+
+    combined_input_tokens = (
+        (embedding_tokens + (prompt_tokens or 0))
+        if (embedding_tokens is not None and (prompt_tokens is not None or llm_calls == 0))
+        else None
+    )
+    combined_total_tokens = (
+        (embedding_tokens + (total_tokens or 0))
+        if (embedding_tokens is not None and (total_tokens is not None or llm_calls == 0))
+        else None
+    )
+    gemini_output_tokens = (
+        (output_tokens + reasoning_tokens)
+        if (output_tokens is not None and reasoning_tokens is not None)
+        else None
+    )
+
+    # Calculate per-request cost strictly via centralized pricing catalog.
+    emb_cost_info = (
+        calculate_api_call_cost(
+            model_name=embed_model,
+            api_call_type="embedding",
+            embedding_tokens=embedding_tokens,
+        )
+        if embedding_calls > 0
+        else {"cost_status": "complete", "embedding_cost_usd": 0.0, "total_cost_usd": 0.0}
+    )
+    gen_cost_info = (
+        calculate_api_call_cost(
+            model_name=effective_gen_model,
+            api_call_type="generator",
+            prompt_tokens=prompt_tokens,
+            visible_output_tokens=output_tokens,
+            reasoning_tokens=reasoning_tokens,
+            cached_content_tokens=cached_content_tokens,
+            tool_use_prompt_tokens=tool_use_prompt_tokens,
+        )
+        if has_generator
+        else {
+            "cost_status": "complete",
+            "non_cached_input_cost_usd": 0.0,
+            "cached_input_cost_usd": 0.0,
+            "generator_input_cost_usd": 0.0,
+            "generator_output_cost_usd": 0.0,
+            "total_cost_usd": 0.0,
+        }
+    )
+
     tags = list(getattr(run, "tags", None) or [])
     feedback_stats = getattr(run, "feedback_stats", None) or {}
 
@@ -148,7 +401,6 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         if avg_val is not None:
             relevancy_score = float(avg_val)
 
-    llm_retries = int(usage.get("llm_retries") or metadata.get("llm_retries") or 0)
     retrieval_stats = metadata.get("retrieval_stats") or {}
     if not isinstance(retrieval_stats, dict):
         retrieval_stats = {}
@@ -182,12 +434,14 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
     )
 
     return {
-        "run_id": str(getattr(run, "id", "")),
+        "run_id": run_id,
+        "request_id": request_id,
+        "conversation_id": conversation_id,
         "run_url": str(getattr(run, "url", "") or ""),
         "timestamp": start_time.isoformat() if start_time else "",
         "latency_ms": latency_ms,
         "embedding_tokens": embedding_tokens,
-        "embedding_tokens_estimated": embedding_tokens_estimated,
+        "embedding_token_source": token_source,
         "prompt_tokens": prompt_tokens,
         "combined_input_tokens": combined_input_tokens,
         "output_tokens": output_tokens,
@@ -195,22 +449,32 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         "gemini_output_tokens": gemini_output_tokens,
         "total_tokens": total_tokens,
         "combined_total_tokens": combined_total_tokens,
+        "tool_use_prompt_tokens": tool_use_prompt_tokens,
+        "cached_content_tokens": cached_content_tokens,
+        "prompt_tokens_details": prompt_tokens_details,
+        "candidates_tokens_details": candidates_tokens_details,
+        "raw_usage_metadata": raw_usage_metadata,
+        "reconciliation": reconciliation,
+        "api_usage_records": api_usage_records,
         "embedding_calls": embedding_calls,
         "llm_calls": llm_calls,
         "total_api_calls": embedding_calls + llm_calls,
         "llm_retries": llm_retries,
+        "emb_cost_info": emb_cost_info,
+        "gen_cost_info": gen_cost_info,
+        "embed_model": embed_model,
+        "model_used": model_used,
         "kept_chunks": kept_chunks,
         "raw_chunks": raw_chunks,
         "best_score": float(best_score) if best_score is not None else None,
         "avg_chunk_score": float(avg_chunk_score) if avg_chunk_score is not None else None,
         "context_pruned": context_pruned,
         "not_found_hit": not_found_hit,
-        "error": bool(getattr(run, "error", None)),
+        "error": has_error,
         "blocked": blocked_reason is not None and blocked_reason not in {"greeting", "courtesy"},
         "blocked_reason": blocked_reason,
         "quota_blocked": "quota_exceeded" in flags or blocked_reason == "quota_exceeded",
         "cache_status": cache_status,
-        "model_used": str(metadata.get("model_used") or ""),
         "user_hash": str(metadata.get("user_hash") or "anonymous"),
         "flags": flags,
         "tags": tags,
@@ -220,107 +484,652 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
     }
 
 
+def merge_and_deduplicate_runs(
+    langsmith_runs: list[Any],
+    direct_gemini_records: list[dict[str, Any]] | None = None,
+    *,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]]:
+    """Convert telemetry sources into deduplicated query records (never double-counting a request)."""
+    cfg = settings or get_settings()
+    by_request: dict[str, dict[str, Any]] = {}
+
+    for run in langsmith_runs:
+        norm = _extract_run_fields(run, settings=cfg)
+        req_id = norm["request_id"]
+        by_request[req_id] = norm
+
+    if direct_gemini_records:
+        # Group incoming Gemini SDK records by request_id; skip already-present calls!
+        for raw_rec in direct_gemini_records:
+            req_id = str(raw_rec.get("request_id") or "")
+            if not req_id:
+                continue
+            call_type = str(raw_rec.get("api_call_type") or "generator")
+            attempt = int(raw_rec.get("attempt_number") or 1)
+            provider = str(raw_rec.get("provider") or "google").lower()
+
+            if req_id in by_request:
+                existing = by_request[req_id]
+                existing_keys = {
+                    (
+                        str(r.get("provider") or "google").lower(),
+                        str(r.get("request_id") or req_id),
+                        str(r.get("api_call_type") or "generator"),
+                        int(r.get("attempt_number") or 1),
+                    )
+                    for r in existing.get("api_usage_records", [])
+                }
+                if (provider, req_id, call_type, attempt) in existing_keys:
+                    # Same request synced from both Gemini and LangSmith -> deduplicate!
+                    continue
+                # Enrich missing fields if LangSmith run missed this API call type
+                existing["api_usage_records"] = deduplicate_api_usage_records(
+                    existing.get("api_usage_records", []) + [raw_rec]
+                )
+                tok_payload = raw_rec.get("normalized_tokens") or raw_rec
+                if call_type == "embedding" and existing["embedding_tokens"] is None:
+                    emb_val = _opt_int(tok_payload.get("embedding_tokens"))
+                    if emb_val is not None:
+                        existing["embedding_tokens"] = emb_val
+                        existing["embedding_token_source"] = str(
+                            tok_payload.get("token_source") or "api_usage_metadata"
+                        )
+                        if existing["embedding_calls"] == 0:
+                            existing["embedding_calls"] = 1
+                            existing["total_api_calls"] += 1
+                elif call_type == "generator" and existing["total_tokens"] is None:
+                    existing["prompt_tokens"] = _opt_int(tok_payload.get("prompt_tokens"))
+                    existing["output_tokens"] = _opt_int(tok_payload.get("output_tokens"))
+                    existing["reasoning_tokens"] = _opt_int(tok_payload.get("reasoning_tokens"))
+                    existing["total_tokens"] = _opt_int(tok_payload.get("total_tokens"))
+                    existing["tool_use_prompt_tokens"] = _opt_int(
+                        tok_payload.get("tool_use_prompt_tokens")
+                    )
+                    existing["cached_content_tokens"] = _opt_int(
+                        tok_payload.get("cached_content_tokens")
+                    )
+                    if existing["llm_calls"] == 0:
+                        existing["llm_calls"] = 1
+                        existing["total_api_calls"] += 1
+                    existing["reconciliation"] = reconcile_generator_tokens(
+                        prompt_tokens=existing["prompt_tokens"],
+                        visible_output_tokens=existing["output_tokens"],
+                        reasoning_tokens=existing["reasoning_tokens"],
+                        api_reported_total=existing["total_tokens"],
+                        tool_use_prompt_tokens=existing["tool_use_prompt_tokens"],
+                    )
+            else:
+                # Synthesize normalized run record from standalone direct Gemini record
+                tok_payload = raw_rec.get("normalized_tokens") or raw_rec
+                model_name = str(raw_rec.get("model") or "")
+                req_status = str(raw_rec.get("request_status") or "success")
+                has_err = req_status == "error"
+                is_retried = req_status == "retried"
+                if call_type == "embedding":
+                    emb_tok = _opt_int(tok_payload.get("embedding_tokens"))
+                    cost_info = calculate_api_call_cost(
+                        model_name=model_name or cfg.gemini_embed_model,
+                        api_call_type="embedding",
+                        embedding_tokens=emb_tok,
+                    )
+                    by_request[req_id] = {
+                        "run_id": req_id,
+                        "request_id": req_id,
+                        "conversation_id": raw_rec.get("conversation_id"),
+                        "run_url": "",
+                        "timestamp": str(raw_rec.get("timestamp") or ""),
+                        "latency_ms": 0.0,
+                        "embedding_tokens": emb_tok,
+                        "embedding_token_source": str(
+                            tok_payload.get("token_source") or "api_usage_metadata"
+                        ),
+                        "prompt_tokens": 0,
+                        "combined_input_tokens": emb_tok,
+                        "output_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "gemini_output_tokens": 0,
+                        "total_tokens": 0,
+                        "combined_total_tokens": emb_tok,
+                        "tool_use_prompt_tokens": None,
+                        "cached_content_tokens": None,
+                        "prompt_tokens_details": None,
+                        "candidates_tokens_details": None,
+                        "raw_usage_metadata": raw_rec.get("raw_usage_metadata"),
+                        "reconciliation": {
+                            "api_reported_total": None,
+                            "locally_calculated_total": None,
+                            "difference": None,
+                            "status": "not_applicable",
+                        },
+                        "api_usage_records": [raw_rec],
+                        "embedding_calls": 1,
+                        "llm_calls": 0,
+                        "total_api_calls": 1,
+                        "llm_retries": 0,
+                        "emb_cost_info": cost_info,
+                        "gen_cost_info": {"cost_status": "complete", "total_cost_usd": 0.0},
+                        "embed_model": model_name,
+                        "model_used": "",
+                        "kept_chunks": 0,
+                        "raw_chunks": 0,
+                        "best_score": None,
+                        "avg_chunk_score": None,
+                        "context_pruned": False,
+                        "not_found_hit": False,
+                        "error": has_err,
+                        "blocked": False,
+                        "blocked_reason": None,
+                        "quota_blocked": False,
+                        "cache_status": "miss",
+                        "user_hash": str(raw_rec.get("user_id") or "anonymous"),
+                        "flags": [],
+                        "tags": [],
+                        "thumbs_score": None,
+                        "faithfulness_score": None,
+                        "relevancy_score": None,
+                    }
+                else:
+                    p_tok = _opt_int(tok_payload.get("prompt_tokens"))
+                    o_tok = _opt_int(tok_payload.get("output_tokens"))
+                    r_tok = _opt_int(tok_payload.get("reasoning_tokens"))
+                    t_tok = _opt_int(tok_payload.get("total_tokens"))
+                    tu_tok = _opt_int(tok_payload.get("tool_use_prompt_tokens"))
+                    c_tok = _opt_int(tok_payload.get("cached_content_tokens"))
+                    cost_info = calculate_api_call_cost(
+                        model_name=model_name or cfg.gemini_model,
+                        api_call_type="generator",
+                        prompt_tokens=p_tok,
+                        visible_output_tokens=o_tok,
+                        reasoning_tokens=r_tok,
+                        cached_content_tokens=c_tok,
+                        tool_use_prompt_tokens=tu_tok,
+                    )
+                    by_request[req_id] = {
+                        "run_id": req_id,
+                        "request_id": req_id,
+                        "conversation_id": raw_rec.get("conversation_id"),
+                        "run_url": "",
+                        "timestamp": str(raw_rec.get("timestamp") or ""),
+                        "latency_ms": 0.0,
+                        "embedding_tokens": 0,
+                        "embedding_token_source": "not_executed",
+                        "prompt_tokens": p_tok,
+                        "combined_input_tokens": p_tok,
+                        "output_tokens": o_tok,
+                        "reasoning_tokens": r_tok,
+                        "gemini_output_tokens": (
+                            (o_tok + r_tok) if (o_tok is not None and r_tok is not None) else None
+                        ),
+                        "total_tokens": t_tok,
+                        "combined_total_tokens": t_tok,
+                        "tool_use_prompt_tokens": tu_tok,
+                        "cached_content_tokens": c_tok,
+                        "prompt_tokens_details": tok_payload.get("prompt_tokens_details"),
+                        "candidates_tokens_details": tok_payload.get("candidates_tokens_details"),
+                        "raw_usage_metadata": raw_rec.get("raw_usage_metadata"),
+                        "reconciliation": reconcile_generator_tokens(
+                            prompt_tokens=p_tok,
+                            visible_output_tokens=o_tok,
+                            reasoning_tokens=r_tok,
+                            api_reported_total=t_tok,
+                            tool_use_prompt_tokens=tu_tok,
+                        ),
+                        "api_usage_records": [raw_rec],
+                        "embedding_calls": 0,
+                        "llm_calls": 1,
+                        "total_api_calls": 1,
+                        "llm_retries": 1 if is_retried else 0,
+                        "emb_cost_info": {"cost_status": "complete", "total_cost_usd": 0.0},
+                        "gen_cost_info": cost_info,
+                        "embed_model": "",
+                        "model_used": model_name,
+                        "kept_chunks": 0,
+                        "raw_chunks": 0,
+                        "best_score": None,
+                        "avg_chunk_score": None,
+                        "context_pruned": False,
+                        "not_found_hit": False,
+                        "error": has_err,
+                        "blocked": False,
+                        "blocked_reason": None,
+                        "quota_blocked": False,
+                        "cache_status": "miss",
+                        "user_hash": str(raw_rec.get("user_id") or "anonymous"),
+                        "flags": [],
+                        "tags": [],
+                        "thumbs_score": None,
+                        "faithfulness_score": None,
+                        "relevancy_score": None,
+                    }
+
+    return list(by_request.values())
+
+
 def summarize_normalized_runs(
     records: list[dict[str, Any]],
     *,
     hours: int = 168,
-    input_cost_per_1m: float = 0.15,
-    output_cost_per_1m: float = 0.60,
+    input_cost_per_1m: float | None = 0.15,
+    output_cost_per_1m: float | None = 0.60,
+    default_llm_model: str = "gemini-2.5-flash",
+    default_embed_model: str = "gemini-embedding-001",
 ) -> dict[str, Any]:
-    """Aggregate normalized run records into 5-pillar KPI summary metrics."""
-    count = len(records)
-    latencies = [r["latency_ms"] for r in records if r["latency_ms"] > 0]
-    total_embedding_tokens = sum(r.get("embedding_tokens", 0) for r in records)
-    any_emb_estimated = any(r.get("embedding_tokens_estimated", False) for r in records)
-    total_prompt = sum(r["prompt_tokens"] for r in records)
-    total_combined_input = total_embedding_tokens + total_prompt
-    total_output = sum(r["output_tokens"] for r in records)
-    total_tokens = sum(r["total_tokens"] for r in records)
-    total_combined_tokens = total_embedding_tokens + total_tokens
-    total_reasoning = sum(
-        r.get(
-            "reasoning_tokens",
-            max(0, r["total_tokens"] - (r["prompt_tokens"] + r["output_tokens"])),
-        )
-        for r in records
-    )
-    total_gemini_output = total_output + total_reasoning
-    total_embedding_calls = sum(
-        r.get("embedding_calls", 1 if r["total_tokens"] > 0 else 0) for r in records
-    )
-    total_llm_calls = sum(
-        r.get("llm_calls", 1 if r["total_tokens"] > 0 else 0) for r in records
-    )
-    total_api_calls = total_embedding_calls + total_llm_calls
-    llm_retries = sum(r.get("llm_retries", 0) for r in records)
-    errors = sum(1 for r in records if r["error"])
-    blocked = sum(1 for r in records if r["blocked"])
-    quota_blocked = sum(1 for r in records if r["quota_blocked"])
-    cache_hits = sum(1 for r in records if r["cache_status"] in {"exact", "semantic"})
+    """Aggregate deduplicated query records into verified token, reconciliation, and cost metrics."""
+    # Deduplicate by canonical request_id so each distinct user query counts once.
+    deduped: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        req_id = str(rec.get("request_id") or rec.get("run_id") or id(rec))
+        if req_id not in deduped:
+            deduped[req_id] = rec
+    query_records = list(deduped.values())
 
-    best_scores = [float(r["best_score"]) for r in records if r.get("best_score") is not None]
-    avg_scores = [float(r["avg_chunk_score"]) for r in records if r.get("avg_chunk_score") is not None]
+    distinct_queries = len(query_records)
+    successful_requests = sum(1 for r in query_records if not r.get("error"))
+    failed_requests = sum(1 for r in query_records if r.get("error"))
+    conversation_ids = {
+        str(r["conversation_id"])
+        for r in query_records
+        if r.get("conversation_id")
+    }
+    total_conversations: int | None = len(conversation_ids) if conversation_ids else None
+
+    latencies = [r["latency_ms"] for r in query_records if r.get("latency_ms", 0) > 0]
+
+    # Separate API call counters vs query counters
+    total_embedding_calls = sum(
+        int(r.get("embedding_calls", 1 if (r.get("total_tokens") or 0) > 0 else 0))
+        for r in query_records
+    )
+    total_generator_calls = sum(
+        int(r.get("llm_calls", 1 if (r.get("total_tokens") or 0) > 0 else 0))
+        for r in query_records
+    )
+    total_api_calls = total_embedding_calls + total_generator_calls
+    llm_retries = sum(int(r.get("llm_retries", 0)) for r in query_records)
+
+    # A. Retrieval / Embedding token aggregation (preserve unknown when missing!)
+    emb_missing_count = 0
+    emb_known_vals: list[int] = []
+    for r in query_records:
+        ec = int(r.get("embedding_calls", 0))
+        et = r.get("embedding_tokens")
+        if ec > 0 and et is None:
+            emb_missing_count += 1
+        elif et is not None:
+            emb_known_vals.append(int(et))
+
+    total_embedding_tokens: int | None = (
+        None if (emb_missing_count > 0 and not emb_known_vals) else sum(emb_known_vals)
+    )
+    if emb_missing_count > 0:
+        embedding_metadata_complete = False
+    else:
+        embedding_metadata_complete = True
+
+    # B. Generator / LLM token aggregation (strictly no fabrication of missing fields!)
+    prompt_vals = [int(r["prompt_tokens"]) for r in query_records if r.get("prompt_tokens") is not None]
+    output_vals = [int(r["output_tokens"]) for r in query_records if r.get("output_tokens") is not None]
+    gen_total_vals = [int(r["total_tokens"]) for r in query_records if r.get("total_tokens") is not None]
+    reas_vals = [
+        int(r["reasoning_tokens"]) for r in query_records if r.get("reasoning_tokens") is not None
+    ]
+    tool_vals = [
+        int(r["tool_use_prompt_tokens"])
+        for r in query_records
+        if r.get("tool_use_prompt_tokens") is not None
+    ]
+    cached_vals = [
+        int(r["cached_content_tokens"])
+        for r in query_records
+        if r.get("cached_content_tokens") is not None
+    ]
+
+    gen_calls_with_missing_reasoning = sum(
+        1
+        for r in query_records
+        if (r.get("llm_calls", 0) > 0 or (r.get("total_tokens") or 0) > 0)
+        and r.get("reasoning_tokens") is None
+    )
+
+    total_prompt = sum(prompt_vals)
+    total_output = sum(output_vals)
+    total_generator_tokens = sum(gen_total_vals)
+
+    # If generator calls exist and none reported thoughtsTokenCount, reasoning_tokens is None (unknown).
+    if reas_vals:
+        total_reasoning: int | None = sum(reas_vals)
+    elif total_generator_calls > 0:
+        total_reasoning = None
+    else:
+        total_reasoning = 0
+
+    total_tool_use_prompt_tokens: int | None = sum(tool_vals) if tool_vals else None
+    total_cached_content_tokens: int | None = sum(cached_vals) if cached_vals else None
+
+    input_by_modality: dict[str, int] = {}
+    output_by_modality: dict[str, int] = {}
+    for r in query_records:
+        _merge_modality_maps(input_by_modality, r.get("prompt_tokens_details"))
+        _merge_modality_maps(output_by_modality, r.get("candidates_tokens_details"))
+
+    total_gemini_output: int | None = (
+        (total_output + total_reasoning) if total_reasoning is not None else None
+    )
+
+    # C. Combined RAG usage (only sum when both components are valid/known!)
+    total_rag_tokens: int | None = (
+        (total_embedding_tokens + total_generator_tokens)
+        if total_embedding_tokens is not None
+        else None
+    )
+    combined_input_tokens: int | None = (
+        (total_embedding_tokens + total_prompt)
+        if total_embedding_tokens is not None
+        else None
+    )
+
+    # Exact Averages using distinct_queries as denominator (2-decimal precision: 695/4=173.75, 705/4=176.25)
+    avg_embedding_tokens_per_query: float | None = (
+        round(total_embedding_tokens / distinct_queries, 2)
+        if (distinct_queries > 0 and total_embedding_tokens is not None)
+        else None
+    )
+    avg_generator_tokens_per_query: float = (
+        round(total_generator_tokens / distinct_queries, 2) if distinct_queries > 0 else 0.0
+    )
+    avg_total_rag_tokens_per_query: float | None = (
+        round(total_rag_tokens / distinct_queries, 2)
+        if (distinct_queries > 0 and total_rag_tokens is not None)
+        else None
+    )
+
+    llm_run_count = sum(1 for r in query_records if (r.get("total_tokens") or 0) > 0)
+    avg_tokens_per_llm_run: float | None = (
+        round(total_rag_tokens / llm_run_count, 2)
+        if (llm_run_count > 0 and total_rag_tokens is not None)
+        else None
+    )
+
+    # Generator Token Reconciliation (kept separate from Embedding!)
+    matched_count = 0
+    mismatched_count = 0
+    incomplete_count = 0
+    recon_api_total = 0
+    recon_local_total = 0
+    recon_has_complete = False
+    recon_requests: list[dict[str, Any]] = []
+
+    for r in query_records:
+        has_gen = int(r.get("llm_calls", 0)) > 0 or (r.get("total_tokens") or 0) > 0
+        if not has_gen:
+            continue
+        rec_recon = r.get("reconciliation") or reconcile_generator_tokens(
+            prompt_tokens=r.get("prompt_tokens"),
+            visible_output_tokens=r.get("output_tokens"),
+            reasoning_tokens=r.get("reasoning_tokens"),
+            api_reported_total=r.get("total_tokens"),
+            tool_use_prompt_tokens=r.get("tool_use_prompt_tokens"),
+        )
+        status_val = rec_recon.get("status", "incomplete_metadata")
+        if status_val == "matched":
+            matched_count += 1
+            recon_api_total += int(rec_recon["api_reported_total"])
+            recon_local_total += int(rec_recon["locally_calculated_total"])
+            recon_has_complete = True
+        elif status_val == "mismatched":
+            mismatched_count += 1
+            recon_api_total += int(rec_recon["api_reported_total"])
+            recon_local_total += int(rec_recon["locally_calculated_total"])
+            recon_has_complete = True
+        else:
+            incomplete_count += 1
+        recon_requests.append(
+            {
+                "request_id": r.get("request_id") or r.get("run_id"),
+                "model": r.get("model_used") or default_llm_model,
+                **rec_recon,
+            }
+        )
+
+    if matched_count == 0 and mismatched_count == 0 and incomplete_count == 0:
+        recon_status = "not_applicable"
+        recon_diff: int | None = None
+        recon_local_agg: int | None = None
+        recon_api_agg: int | None = None
+    elif incomplete_count > 0:
+        recon_status = "incomplete_metadata"
+        recon_api_agg = total_generator_tokens
+        recon_local_agg = None
+        recon_diff = None
+    elif mismatched_count > 0:
+        recon_status = "mismatched"
+        recon_api_agg = recon_api_total
+        recon_local_agg = recon_local_total
+        recon_diff = recon_api_total - recon_local_total
+    else:
+        recon_status = "matched"
+        recon_api_agg = recon_api_total
+        recon_local_agg = recon_local_total
+        recon_diff = 0 if recon_has_complete else None
+
+    reconciliation_summary = {
+        "status": recon_status,
+        "matched_count": matched_count,
+        "mismatched_count": mismatched_count,
+        "incomplete_count": incomplete_count,
+        "api_reported_total": recon_api_agg,
+        "locally_calculated_total": recon_local_agg,
+        "difference": recon_diff,
+        "requests": recon_requests[:25],
+    }
+
+    # Authoritative Cost Calculation (separated by Embedding, Non-Cached Input, Cached Input, Output+Reasoning)
+    custom_pricing_override = (
+        input_cost_per_1m is not None
+        and output_cost_per_1m is not None
+        and (input_cost_per_1m != 0.15 or output_cost_per_1m != 0.60)
+    )
+    emb_cost_total: float | None = 0.0
+    non_cached_in_cost_total: float | None = 0.0
+    cached_in_cost_total: float | None = 0.0
+    gen_in_cost_total: float | None = 0.0
+    gen_out_cost_total: float | None = 0.0
+    cost_statuses: set[str] = set()
+
+    if custom_pricing_override:
+        # Caller supplied explicit test/custom pricing rates.
+        cached_sum = total_cached_content_tokens or 0
+        non_cached_sum = max(0, total_prompt - cached_sum)
+        non_cached_in_cost_total = round((non_cached_sum / 1_000_000.0) * input_cost_per_1m, 8)
+        cached_in_cost_total = 0.0
+        gen_in_cost_total = round((total_prompt / 1_000_000.0) * input_cost_per_1m, 8)
+        emb_cost_total = round(((total_embedding_tokens or 0) / 1_000_000.0) * input_cost_per_1m, 8)
+        gen_out_cost_total = round(
+            ((total_output + (total_reasoning or 0)) / 1_000_000.0) * output_cost_per_1m,
+            8,
+        )
+        if gen_calls_with_missing_reasoning > 0 or emb_missing_count > 0:
+            cost_statuses.add("incomplete_metadata")
+        else:
+            cost_statuses.add("complete")
+    else:
+        for r in query_records:
+            ec = int(r.get("embedding_calls", 0))
+            if ec > 0:
+                emb_m = str(r.get("embed_model") or default_embed_model)
+                ec_info = calculate_api_call_cost(
+                    model_name=emb_m,
+                    api_call_type="embedding",
+                    embedding_tokens=r.get("embedding_tokens"),
+                )
+                cost_statuses.add(str(ec_info["cost_status"]))
+                if ec_info["total_cost_usd"] is None:
+                    emb_cost_total = None
+                elif emb_cost_total is not None:
+                    emb_cost_total = round(emb_cost_total + float(ec_info["total_cost_usd"]), 8)
+
+            has_gen = int(r.get("llm_calls", 0)) > 0 or (r.get("total_tokens") or 0) > 0
+            if has_gen:
+                gen_m = str(r.get("model_used") or default_llm_model)
+                gc_info = calculate_api_call_cost(
+                    model_name=gen_m,
+                    api_call_type="generator",
+                    prompt_tokens=r.get("prompt_tokens"),
+                    visible_output_tokens=r.get("output_tokens"),
+                    reasoning_tokens=r.get("reasoning_tokens"),
+                    cached_content_tokens=r.get("cached_content_tokens"),
+                    tool_use_prompt_tokens=r.get("tool_use_prompt_tokens"),
+                )
+                cost_statuses.add(str(gc_info["cost_status"]))
+                if gc_info["cost_status"] == "pricing_unavailable":
+                    non_cached_in_cost_total = None
+                    cached_in_cost_total = None
+                    gen_in_cost_total = None
+                    gen_out_cost_total = None
+                elif gc_info["total_cost_usd"] is not None:
+                    if non_cached_in_cost_total is not None:
+                        non_cached_in_cost_total = round(
+                            non_cached_in_cost_total + float(gc_info["non_cached_input_cost_usd"]), 8
+                        )
+                    if cached_in_cost_total is not None:
+                        cached_in_cost_total = round(
+                            cached_in_cost_total + float(gc_info["cached_input_cost_usd"]), 8
+                        )
+                    if gen_in_cost_total is not None:
+                        gen_in_cost_total = round(
+                            gen_in_cost_total + float(gc_info["generator_input_cost_usd"]), 8
+                        )
+                    if gen_out_cost_total is not None:
+                        gen_out_cost_total = round(
+                            gen_out_cost_total + float(gc_info["generator_output_cost_usd"]), 8
+                        )
+
+    if "pricing_unavailable" in cost_statuses:
+        cost_status = "pricing_unavailable"
+        est_cost: float | None = None
+    else:
+        components = [emb_cost_total, gen_in_cost_total, gen_out_cost_total]
+        if any(c is None for c in components):
+            # Sum whatever billable parts are known only when partial metadata exists vs unavailable
+            known_parts = [float(c) for c in components if c is not None]
+            est_cost = round(sum(known_parts), 6) if known_parts else None
+            cost_status = "incomplete_metadata"
+        else:
+            est_cost = round(sum(float(c) for c in components if c is not None), 6)
+            cost_status = (
+                "partial_missing_reasoning"
+                if "partial_missing_reasoning" in cost_statuses
+                else (
+                    "incomplete_metadata"
+                    if "incomplete_metadata" in cost_statuses
+                    else "complete"
+                )
+            )
+
+    cost_per_1k: float | None = (
+        round((est_cost / distinct_queries) * 1000.0, 4)
+        if (distinct_queries > 0 and est_cost is not None)
+        else None
+    )
+
+    blocked = sum(1 for r in query_records if r.get("blocked"))
+    quota_blocked = sum(1 for r in query_records if r.get("quota_blocked"))
+    cache_hits = sum(1 for r in query_records if r.get("cache_status") in {"exact", "semantic"})
+    best_scores = [float(r["best_score"]) for r in query_records if r.get("best_score") is not None]
+    avg_scores = [
+        float(r["avg_chunk_score"]) for r in query_records if r.get("avg_chunk_score") is not None
+    ]
     retrieval_records = [
         r
-        for r in records
+        for r in query_records
         if r.get("kept_chunks", 0) > 0 or r.get("raw_chunks", 0) > 0 or r.get("not_found_hit")
     ]
-    pruned_count = sum(1 for r in records if r.get("context_pruned"))
-    not_found_count = sum(1 for r in records if r.get("not_found_hit"))
+    pruned_count = sum(1 for r in query_records if r.get("context_pruned"))
+    not_found_count = sum(1 for r in query_records if r.get("not_found_hit"))
 
-    thumbs_vals = [r["thumbs_score"] for r in records if r["thumbs_score"] is not None]
-    faith_vals = [r["faithfulness_score"] for r in records if r["faithfulness_score"] is not None]
-    rel_vals = [r["relevancy_score"] for r in records if r["relevancy_score"] is not None]
-
-    est_cost = estimate_cost_usd(
-        total_prompt,
-        total_output,
-        reasoning_tokens=total_reasoning,
-        embedding_tokens=total_embedding_tokens,
-        input_cost_per_1m=input_cost_per_1m,
-        output_cost_per_1m=output_cost_per_1m,
-    )
-    avg_tokens = round(total_tokens / count, 1) if count else 0.0
-    llm_run_count = sum(1 for r in records if r["total_tokens"] > 0)
-    avg_tokens_per_llm_run = (
-        round(total_combined_tokens / llm_run_count, 1) if llm_run_count else 0.0
-    )
-    cost_per_1k = round((est_cost / count) * 1000.0, 4) if count else 0.0
-    throughput_per_hour = round(count / max(1, hours), 2)
+    thumbs_vals = [r["thumbs_score"] for r in query_records if r.get("thumbs_score") is not None]
+    faith_vals = [
+        r["faithfulness_score"] for r in query_records if r.get("faithfulness_score") is not None
+    ]
+    rel_vals = [
+        r["relevancy_score"] for r in query_records if r.get("relevancy_score") is not None
+    ]
+    throughput_per_hour = round(distinct_queries / max(1, hours), 2)
 
     return {
-        "total_runs": count,
+        # Request & Call Counters (cleanly separated)
+        "total_runs": distinct_queries,
+        "total_user_queries": distinct_queries,
+        "total_conversations": total_conversations,
+        "total_successful_requests": successful_requests,
+        "total_failed_requests": failed_requests,
         "llm_runs": llm_run_count,
+        "embedding_calls": total_embedding_calls,
+        "total_embedding_api_calls": total_embedding_calls,
+        "llm_calls": total_generator_calls,
+        "total_generator_api_calls": total_generator_calls,
+        "total_api_calls": total_api_calls,
+        "llm_retries": llm_retries,
         "throughput_per_hour": throughput_per_hour,
+
+        # Latency
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
         "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+
+        # A. Retrieval / Embedding Tokens
         "embedding_tokens": total_embedding_tokens,
-        "embedding_tokens_estimated": any_emb_estimated,
+        "embedding_metadata_complete": embedding_metadata_complete,
+        "embedding_missing_count": emb_missing_count,
+        "avg_embedding_tokens_per_query": avg_embedding_tokens_per_query,
+
+        # B. Generator / LLM Tokens
         "prompt_tokens": total_prompt,
-        "combined_input_tokens": total_combined_input,
         "output_tokens": total_output,
         "reasoning_tokens": total_reasoning,
+        "reasoning_missing_count": gen_calls_with_missing_reasoning,
         "gemini_output_tokens": total_gemini_output,
-        "total_tokens": total_tokens,
-        "combined_total_tokens": total_combined_tokens,
-        "embedding_calls": total_embedding_calls,
-        "llm_calls": total_llm_calls,
-        "total_api_calls": total_api_calls,
-        "llm_retries": llm_retries,
-        "avg_tokens_per_query": avg_tokens,
+        "total_tokens": total_generator_tokens,
+        "total_generator_tokens": total_generator_tokens,
+        "tool_use_prompt_tokens": total_tool_use_prompt_tokens,
+        "cached_content_tokens": total_cached_content_tokens,
+        "input_tokens_by_modality": input_by_modality or None,
+        "output_tokens_by_modality": output_by_modality or None,
+
+        # C. Combined RAG Usage & Exact Averages
+        "combined_input_tokens": combined_input_tokens,
+        "combined_total_tokens": total_rag_tokens,
+        "total_rag_tokens": total_rag_tokens,
+        "avg_tokens_per_query": avg_generator_tokens_per_query,
+        "avg_generator_tokens_per_query": avg_generator_tokens_per_query,
+        "avg_total_rag_tokens_per_query": avg_total_rag_tokens_per_query,
         "avg_tokens_per_llm_run": avg_tokens_per_llm_run,
+
+        # Reconciliation
+        "reconciliation": reconciliation_summary,
+
+        # Cost Breakdown (estimated separated from verified billing)
+        "cost_status": cost_status,
+        "embedding_cost_usd": emb_cost_total,
+        "non_cached_input_cost_usd": non_cached_in_cost_total,
+        "cached_input_cost_usd": cached_in_cost_total,
+        "generator_input_cost_usd": gen_in_cost_total,
+        "generator_output_cost_usd": gen_out_cost_total,
         "estimated_cost_usd": est_cost,
+        "verified_billing_cost_usd": None,
         "cost_per_1k_queries_usd": cost_per_1k,
-        "error_count": errors,
-        "error_rate": round(errors / count, 4) if count else 0.0,
+
+        # Safety & RAG quality fields (used by sibling dashboard modules)
+        "error_count": failed_requests,
+        "error_rate": round(failed_requests / distinct_queries, 4) if distinct_queries else 0.0,
         "guardrail_block_count": blocked,
-        "guardrail_block_rate": round(blocked / count, 4) if count else 0.0,
+        "guardrail_block_rate": round(blocked / distinct_queries, 4) if distinct_queries else 0.0,
         "quota_blocked_count": quota_blocked,
         "cache_hits": cache_hits,
-        "cache_hit_rate": round(cache_hits / count, 4) if count else 0.0,
+        "cache_hit_rate": round(cache_hits / distinct_queries, 4) if distinct_queries else 0.0,
         "avg_best_score": round(sum(best_scores) / len(best_scores), 4) if best_scores else None,
         "avg_similarity_score": round(sum(avg_scores) / len(avg_scores), 4) if avg_scores else None,
         "avg_raw_chunks": (
@@ -336,7 +1145,7 @@ def summarize_normalized_runs(
         "pruned_count": pruned_count,
         "pruned_rate": round(pruned_count / len(retrieval_records), 4) if retrieval_records else 0.0,
         "not_found_count": not_found_count,
-        "not_found_rate": round(not_found_count / count, 4) if count else 0.0,
+        "not_found_rate": round(not_found_count / distinct_queries, 4) if distinct_queries else 0.0,
         "thumbs_count": len(thumbs_vals),
         "thumbs_up_rate": round(sum(thumbs_vals) / len(thumbs_vals), 4) if thumbs_vals else None,
         "avg_faithfulness": round(sum(faith_vals) / len(faith_vals), 4) if faith_vals else None,
@@ -363,13 +1172,14 @@ def fetch_analytics_snapshot(
     hours: int = 168,
     limit: int = 100,
     bypass_cache: bool = False,
+    direct_gemini_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Fetch live telemetry from LangSmith + saved offline benchmark snapshots."""
+    """Fetch live telemetry from LangSmith + optional direct Gemini records, deduplicated cleanly."""
     cfg = settings or get_settings()
     cache_key = (cfg.langsmith_project, hours)
     now = time.monotonic()
 
-    if not bypass_cache and cache_key in _METRICS_CACHE:
+    if not bypass_cache and direct_gemini_records is None and cache_key in _METRICS_CACHE:
         cached_at, cached_payload = _METRICS_CACHE[cache_key]
         if now - cached_at < _CACHE_TTL_SECONDS:
             return cached_payload
@@ -377,7 +1187,7 @@ def fetch_analytics_snapshot(
     client = get_langsmith_client(cfg)
     langsmith_connected = client is not None and bool(cfg.langsmith_api_key)
     langsmith_project_url = ""
-    records: list[dict[str, Any]] = []
+    raw_runs: list[Any] = []
     langsmith_error: str | None = None
 
     if client is not None:
@@ -389,7 +1199,7 @@ def fetch_analytics_snapshot(
                 langsmith_project_url = ""
 
             start_time = datetime.now(UTC) - timedelta(hours=hours)
-            runs = list(
+            raw_runs = list(
                 client.list_runs(
                     project_name=cfg.langsmith_project,
                     is_root=True,
@@ -397,15 +1207,18 @@ def fetch_analytics_snapshot(
                     limit=limit,
                 )
             )
-            records = [_extract_run_fields(r) for r in runs]
         except Exception as exc:  # noqa: BLE001 - return graceful empty telemetry on API fault
             langsmith_error = type(exc).__name__
+
+    records = merge_and_deduplicate_runs(raw_runs, direct_gemini_records, settings=cfg)
 
     overall = summarize_normalized_runs(
         records,
         hours=hours,
         input_cost_per_1m=cfg.gemini_input_cost_per_1m,
         output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+        default_llm_model=cfg.gemini_model or "gemini-2.5-flash",
+        default_embed_model=cfg.gemini_embed_model or "gemini-embedding-001",
     )
 
     lat_buckets = {"under_500ms": 0, "ms_500_2000": 0, "ms_2000_5000": 0, "over_5000ms": 0}
@@ -422,7 +1235,7 @@ def fetch_analytics_snapshot(
         else:
             lat_buckets["over_5000ms"] += 1
 
-        tok = rec["total_tokens"]
+        tok = rec.get("total_tokens") or 0
         if tok == 0:
             tok_buckets["zero_tok"] += 1
         elif tok <= 600:
@@ -439,8 +1252,11 @@ def fetch_analytics_snapshot(
             "user_hash": u_hash,
             **summarize_normalized_runs(
                 u_recs,
+                hours=hours,
                 input_cost_per_1m=cfg.gemini_input_cost_per_1m,
                 output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+                default_llm_model=cfg.gemini_model or "gemini-2.5-flash",
+                default_embed_model=cfg.gemini_embed_model or "gemini-embedding-001",
             ),
         }
         for u_hash, u_recs in sorted(
@@ -458,13 +1274,18 @@ def fetch_analytics_snapshot(
     for exp_name, exp_records in exp_buckets.items():
         experiments[exp_name] = summarize_normalized_runs(
             exp_records,
+            hours=hours,
             input_cost_per_1m=cfg.gemini_input_cost_per_1m,
             output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+            default_llm_model=cfg.gemini_model or "gemini-2.5-flash",
+            default_embed_model=cfg.gemini_embed_model or "gemini-embedding-001",
         )
 
     recent_runs = [
         {
             "run_id": r["run_id"],
+            "request_id": r["request_id"],
+            "conversation_id": r["conversation_id"],
             "run_url": r["run_url"],
             "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
@@ -475,8 +1296,9 @@ def fetch_analytics_snapshot(
             "output_tokens": r["output_tokens"],
             "reasoning_tokens": r["reasoning_tokens"],
             "gemini_output_tokens": r["gemini_output_tokens"],
-            "total_tokens": r["total_tokens"],
+            "total_tokens": r["total_tokens"] or 0,
             "combined_total_tokens": r["combined_total_tokens"],
+            "reconciliation_status": r["reconciliation"]["status"],
             "embedding_calls": r["embedding_calls"],
             "llm_calls": r["llm_calls"],
             "cache_status": r["cache_status"],
@@ -491,48 +1313,60 @@ def fetch_analytics_snapshot(
 
     model_buckets: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
-        if rec["llm_calls"] > 0 or rec["total_tokens"] > 0:
-            m_name = rec["model_used"] or cfg.gemini_model
+        if rec["llm_calls"] > 0 or (rec.get("total_tokens") or 0) > 0:
+            m_name = rec["model_used"] or cfg.gemini_model or "gemini-2.5-flash"
             model_buckets.setdefault(m_name, []).append(rec)
 
+    emb_model_name = cfg.gemini_embed_model or "gemini-embedding-001"
+    emb_pricing = get_model_pricing(emb_model_name)
     model_breakdown: list[dict[str, Any]] = [
         {
-            "model": cfg.gemini_embed_model,
+            "model": emb_model_name,
             "role": "Retrieval (Embedding)",
+            "pricing_tier": emb_pricing.pricing_tier if emb_pricing else None,
+            "pricing_available": emb_pricing is not None,
             "calls": overall["embedding_calls"],
             "input_tokens": overall["embedding_tokens"],
             "output_tokens": 0,
             "reasoning_tokens": 0,
+            "cached_content_tokens": None,
             "total_tokens": overall["embedding_tokens"],
-            "estimated_cost_usd": estimate_cost_usd(
-                0,
-                0,
-                embedding_tokens=overall["embedding_tokens"],
-                input_cost_per_1m=cfg.gemini_input_cost_per_1m,
-                output_cost_per_1m=cfg.gemini_output_cost_per_1m,
-            ),
+            "estimated_cost_usd": overall["embedding_cost_usd"],
         }
     ]
     for m_name, m_recs in sorted(model_buckets.items(), key=lambda kv: len(kv[1]), reverse=True):
-        m_prompt = sum(r["prompt_tokens"] for r in m_recs)
-        m_out = sum(r["output_tokens"] for r in m_recs)
-        m_reas = sum(r["reasoning_tokens"] for r in m_recs)
-        m_tot = sum(r["total_tokens"] for r in m_recs)
+        m_summary = summarize_normalized_runs(
+            m_recs,
+            hours=hours,
+            input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+            output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+            default_llm_model=m_name,
+            default_embed_model=emb_model_name,
+        )
+        m_pricing = get_model_pricing(m_name)
         model_breakdown.append(
             {
                 "model": m_name,
                 "role": "Generator (LLM)",
-                "calls": sum(r["llm_calls"] for r in m_recs),
-                "input_tokens": m_prompt,
-                "output_tokens": m_out,
-                "reasoning_tokens": m_reas,
-                "total_tokens": m_tot,
-                "estimated_cost_usd": estimate_cost_usd(
-                    m_prompt,
-                    m_out,
-                    reasoning_tokens=m_reas,
-                    input_cost_per_1m=cfg.gemini_input_cost_per_1m,
-                    output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+                "pricing_tier": m_pricing.pricing_tier if m_pricing else None,
+                "pricing_available": m_pricing is not None,
+                "calls": m_summary["total_generator_api_calls"],
+                "input_tokens": m_summary["prompt_tokens"],
+                "output_tokens": m_summary["output_tokens"],
+                "reasoning_tokens": m_summary["reasoning_tokens"],
+                "cached_content_tokens": m_summary["cached_content_tokens"],
+                "total_tokens": m_summary["total_generator_tokens"],
+                "estimated_cost_usd": (
+                    round(
+                        (m_summary["generator_input_cost_usd"] or 0.0)
+                        + (m_summary["generator_output_cost_usd"] or 0.0),
+                        6,
+                    )
+                    if (
+                        m_summary["generator_input_cost_usd"] is not None
+                        and m_summary["generator_output_cost_usd"] is not None
+                    )
+                    else None
                 ),
             }
         )
@@ -548,14 +1382,15 @@ def fetch_analytics_snapshot(
             "input": cfg.gemini_input_cost_per_1m,
             "output": cfg.gemini_output_cost_per_1m,
         },
+        "pricing_catalog": {k: v.to_dict() for k, v in MODEL_PRICING_CATALOG.items()},
         "governance": {
             "daily_token_quota": cfg.daily_token_quota,
             "rate_limit_per_minute": cfg.rate_limit_per_minute,
             "top_k": cfg.top_k,
             "max_context_chunks": cfg.max_context_chunks,
             "similarity_threshold": cfg.similarity_threshold,
-            "embed_model": cfg.gemini_embed_model,
-            "llm_model": cfg.gemini_model,
+            "embed_model": emb_model_name,
+            "llm_model": cfg.gemini_model or "gemini-2.5-flash",
             "fast_model": cfg.gemini_fast_model,
         },
         "live_summary": overall,
@@ -567,5 +1402,6 @@ def fetch_analytics_snapshot(
         "recent_runs": recent_runs,
         "benchmarks": load_saved_benchmarks(),
     }
-    _METRICS_CACHE[cache_key] = (now, payload)
+    if direct_gemini_records is None:
+        _METRICS_CACHE[cache_key] = (now, payload)
     return payload
