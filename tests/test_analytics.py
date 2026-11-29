@@ -85,8 +85,16 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
                         "prompt_tokens": 544,
                         "output_tokens": 61,
                         "total_tokens": 695,
+                        "llm_retries": 1,
                     },
-                    "flags": [],
+                    "retrieval_stats": {
+                        "raw_chunks": 6,
+                        "kept_chunks": 3,
+                        "best_score": 0.78,
+                        "avg_score": 0.71,
+                    },
+                    "model_used": "gemini-2.5-flash",
+                    "flags": ["context_pruned"],
                     "cache_status": "miss",
                     "user_hash": "user-hash-01",
                 }
@@ -128,6 +136,16 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     assert payload["live_summary"]["embedding_calls"] == 1
     assert payload["live_summary"]["llm_calls"] == 1
     assert payload["live_summary"]["total_api_calls"] == 2
+    assert payload["live_summary"]["llm_retries"] == 1
+    assert payload["live_summary"]["avg_best_score"] == 0.78
+    assert payload["live_summary"]["avg_raw_chunks"] == 6.0
+    assert payload["live_summary"]["avg_kept_chunks"] == 3.0
+    assert payload["live_summary"]["pruned_count"] == 1
+    assert payload["live_summary"]["pruned_rate"] == 1.0
+    assert len(payload["model_breakdown"]) == 2
+    assert payload["model_breakdown"][0]["role"] == "Retrieval (Embedding)"
+    assert payload["model_breakdown"][1]["model"] == "gemini-2.5-flash"
+    assert payload["governance"]["daily_token_quota"] == settings.daily_token_quota
     assert payload["latency_distribution"]["ms_500_2000"] == 1
     assert payload["token_distribution"]["tok_601_1000"] == 1
     assert payload["user_breakdown"][0]["user_hash"] == "user-hash-01"

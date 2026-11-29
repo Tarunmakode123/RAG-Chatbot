@@ -50,6 +50,7 @@ class GraphState(TypedDict, total=False):
     sources: list[SourceCitation]
     flags: list[str]
     token_usage: dict[str, int]
+    retrieval_stats: dict[str, Any]
     cache_status: str
     query_embedding: list[float]
     model_used: str
@@ -300,9 +301,15 @@ def build_rag_graph(
 
         if not pruned:
             flags.append("low_retrieval_score")
+            stats = {
+                "best_score": round(best_score, 4),
+                "avg_score": round(best_score, 4),
+                "raw_chunks": len(raw_contexts),
+                "kept_chunks": 0,
+            }
             _attach_span_metadata(
                 {
-                    "best_score": round(best_score, 4),
+                    **stats,
                     "threshold": cfg.similarity_threshold,
                     "passed": False,
                 }
@@ -312,21 +319,27 @@ def build_rag_graph(
                 "answer": NOT_FOUND_MESSAGE,
                 "flags": flags,
                 "contexts": [],
+                "retrieval_stats": stats,
             }
 
         if len(pruned) < len(raw_contexts):
             flags.append("context_pruned")
 
+        avg_score = round(sum(c.score for c in pruned) / len(pruned), 4)
+        stats = {
+            "best_score": round(best_score, 4),
+            "avg_score": avg_score,
+            "kept_chunks": len(pruned),
+            "raw_chunks": len(raw_contexts),
+        }
         _attach_span_metadata(
             {
-                "best_score": round(best_score, 4),
+                **stats,
                 "threshold": cfg.similarity_threshold,
                 "passed": True,
-                "kept_chunks": len(pruned),
-                "raw_chunks": len(raw_contexts),
             }
         )
-        return {"blocked_reason": None, "flags": flags, "contexts": pruned}
+        return {"blocked_reason": None, "flags": flags, "contexts": pruned, "retrieval_stats": stats}
 
     @traceable(
         name="generate",
@@ -599,6 +612,8 @@ def run_pipeline(
             current_run.add_metadata(
                 {
                     "token_usage": result_state.get("token_usage", {}),
+                    "retrieval_stats": result_state.get("retrieval_stats", {}),
+                    "source_count": len(result_state.get("sources", [])),
                     "flags": result_state.get("flags", []),
                     "blocked_reason": result_state.get("blocked_reason"),
                     "cache_status": result_state.get("cache_status", "miss"),

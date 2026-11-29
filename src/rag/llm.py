@@ -104,7 +104,10 @@ def generate_structured(
             if not raw_text:
                 raise ValueError("Gemini returned an empty response body.")
             parsed = schema.model_validate_json(raw_text)
-            return LLMResult(data=parsed, token_usage=_extract_token_usage(response))
+            usage = _extract_token_usage(response)
+            if attempt > 0 and usage:
+                usage["llm_retries"] = attempt
+            return LLMResult(data=parsed, token_usage=usage)
         except (ValidationError, ValueError, RuntimeError) as exc:
             last_error = exc
             logger.warning("Structured LLM call failed (attempt %d/2): %s", attempt + 1, exc)

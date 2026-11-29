@@ -148,6 +148,39 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         if avg_val is not None:
             relevancy_score = float(avg_val)
 
+    llm_retries = int(usage.get("llm_retries") or metadata.get("llm_retries") or 0)
+    retrieval_stats = metadata.get("retrieval_stats") or {}
+    if not isinstance(retrieval_stats, dict):
+        retrieval_stats = {}
+    sources_out = outputs.get("sources") or []
+    scores_from_sources = [
+        float(s.get("score"))
+        for s in sources_out
+        if isinstance(s, dict) and s.get("score") is not None
+    ]
+    kept_chunks = int(
+        retrieval_stats["kept_chunks"]
+        if "kept_chunks" in retrieval_stats
+        else (metadata.get("source_count") or len(sources_out) or 0)
+    )
+    raw_chunks = int(
+        retrieval_stats["raw_chunks"]
+        if "raw_chunks" in retrieval_stats
+        else kept_chunks
+    )
+    best_score = retrieval_stats.get("best_score")
+    if best_score is None and scores_from_sources:
+        best_score = round(max(scores_from_sources), 4)
+    avg_chunk_score = retrieval_stats.get("avg_score")
+    if avg_chunk_score is None and scores_from_sources:
+        avg_chunk_score = round(sum(scores_from_sources) / len(scores_from_sources), 4)
+    context_pruned = "context_pruned" in flags
+    not_found_hit = (
+        blocked_reason == "not_found"
+        or "not_found_in_context" in flags
+        or "low_retrieval_score" in flags
+    )
+
     return {
         "run_id": str(getattr(run, "id", "")),
         "run_url": str(getattr(run, "url", "") or ""),
@@ -165,6 +198,13 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         "embedding_calls": embedding_calls,
         "llm_calls": llm_calls,
         "total_api_calls": embedding_calls + llm_calls,
+        "llm_retries": llm_retries,
+        "kept_chunks": kept_chunks,
+        "raw_chunks": raw_chunks,
+        "best_score": float(best_score) if best_score is not None else None,
+        "avg_chunk_score": float(avg_chunk_score) if avg_chunk_score is not None else None,
+        "context_pruned": context_pruned,
+        "not_found_hit": not_found_hit,
         "error": bool(getattr(run, "error", None)),
         "blocked": blocked_reason is not None and blocked_reason not in {"greeting", "courtesy"},
         "blocked_reason": blocked_reason,
@@ -183,10 +223,11 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
 def summarize_normalized_runs(
     records: list[dict[str, Any]],
     *,
+    hours: int = 168,
     input_cost_per_1m: float = 0.15,
     output_cost_per_1m: float = 0.60,
 ) -> dict[str, Any]:
-    """Aggregate normalized run records into KPI summary metrics."""
+    """Aggregate normalized run records into 5-pillar KPI summary metrics."""
     count = len(records)
     latencies = [r["latency_ms"] for r in records if r["latency_ms"] > 0]
     total_embedding_tokens = sum(r.get("embedding_tokens", 0) for r in records)
@@ -211,10 +252,21 @@ def summarize_normalized_runs(
         r.get("llm_calls", 1 if r["total_tokens"] > 0 else 0) for r in records
     )
     total_api_calls = total_embedding_calls + total_llm_calls
+    llm_retries = sum(r.get("llm_retries", 0) for r in records)
     errors = sum(1 for r in records if r["error"])
     blocked = sum(1 for r in records if r["blocked"])
     quota_blocked = sum(1 for r in records if r["quota_blocked"])
     cache_hits = sum(1 for r in records if r["cache_status"] in {"exact", "semantic"})
+
+    best_scores = [float(r["best_score"]) for r in records if r.get("best_score") is not None]
+    avg_scores = [float(r["avg_chunk_score"]) for r in records if r.get("avg_chunk_score") is not None]
+    retrieval_records = [
+        r
+        for r in records
+        if r.get("kept_chunks", 0) > 0 or r.get("raw_chunks", 0) > 0 or r.get("not_found_hit")
+    ]
+    pruned_count = sum(1 for r in records if r.get("context_pruned"))
+    not_found_count = sum(1 for r in records if r.get("not_found_hit"))
 
     thumbs_vals = [r["thumbs_score"] for r in records if r["thumbs_score"] is not None]
     faith_vals = [r["faithfulness_score"] for r in records if r["faithfulness_score"] is not None]
@@ -230,9 +282,11 @@ def summarize_normalized_runs(
     )
     avg_tokens = round(total_tokens / count, 1) if count else 0.0
     cost_per_1k = round((est_cost / count) * 1000.0, 4) if count else 0.0
+    throughput_per_hour = round(count / max(1, hours), 2)
 
     return {
         "total_runs": count,
+        "throughput_per_hour": throughput_per_hour,
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
@@ -250,15 +304,33 @@ def summarize_normalized_runs(
         "embedding_calls": total_embedding_calls,
         "llm_calls": total_llm_calls,
         "total_api_calls": total_api_calls,
+        "llm_retries": llm_retries,
         "avg_tokens_per_query": avg_tokens,
         "estimated_cost_usd": est_cost,
         "cost_per_1k_queries_usd": cost_per_1k,
+        "error_count": errors,
         "error_rate": round(errors / count, 4) if count else 0.0,
         "guardrail_block_count": blocked,
         "guardrail_block_rate": round(blocked / count, 4) if count else 0.0,
         "quota_blocked_count": quota_blocked,
         "cache_hits": cache_hits,
         "cache_hit_rate": round(cache_hits / count, 4) if count else 0.0,
+        "avg_best_score": round(sum(best_scores) / len(best_scores), 4) if best_scores else None,
+        "avg_similarity_score": round(sum(avg_scores) / len(avg_scores), 4) if avg_scores else None,
+        "avg_raw_chunks": (
+            round(sum(r.get("raw_chunks", 0) for r in retrieval_records) / len(retrieval_records), 2)
+            if retrieval_records
+            else 0.0
+        ),
+        "avg_kept_chunks": (
+            round(sum(r.get("kept_chunks", 0) for r in retrieval_records) / len(retrieval_records), 2)
+            if retrieval_records
+            else 0.0
+        ),
+        "pruned_count": pruned_count,
+        "pruned_rate": round(pruned_count / len(retrieval_records), 4) if retrieval_records else 0.0,
+        "not_found_count": not_found_count,
+        "not_found_rate": round(not_found_count / count, 4) if count else 0.0,
         "thumbs_count": len(thumbs_vals),
         "thumbs_up_rate": round(sum(thumbs_vals) / len(thumbs_vals), 4) if thumbs_vals else None,
         "avg_faithfulness": round(sum(faith_vals) / len(faith_vals), 4) if faith_vals else None,
@@ -325,6 +397,7 @@ def fetch_analytics_snapshot(
 
     overall = summarize_normalized_runs(
         records,
+        hours=hours,
         input_cost_per_1m=cfg.gemini_input_cost_per_1m,
         output_cost_per_1m=cfg.gemini_output_cost_per_1m,
     )
@@ -410,6 +483,54 @@ def fetch_analytics_snapshot(
         for r in records[:25]
     ]
 
+    model_buckets: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        if rec["llm_calls"] > 0 or rec["total_tokens"] > 0:
+            m_name = rec["model_used"] or cfg.gemini_model
+            model_buckets.setdefault(m_name, []).append(rec)
+
+    model_breakdown: list[dict[str, Any]] = [
+        {
+            "model": cfg.gemini_embed_model,
+            "role": "Retrieval (Embedding)",
+            "calls": overall["embedding_calls"],
+            "input_tokens": overall["embedding_tokens"],
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": overall["embedding_tokens"],
+            "estimated_cost_usd": estimate_cost_usd(
+                0,
+                0,
+                embedding_tokens=overall["embedding_tokens"],
+                input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+                output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+            ),
+        }
+    ]
+    for m_name, m_recs in sorted(model_buckets.items(), key=lambda kv: len(kv[1]), reverse=True):
+        m_prompt = sum(r["prompt_tokens"] for r in m_recs)
+        m_out = sum(r["output_tokens"] for r in m_recs)
+        m_reas = sum(r["reasoning_tokens"] for r in m_recs)
+        m_tot = sum(r["total_tokens"] for r in m_recs)
+        model_breakdown.append(
+            {
+                "model": m_name,
+                "role": "Generator (LLM)",
+                "calls": sum(r["llm_calls"] for r in m_recs),
+                "input_tokens": m_prompt,
+                "output_tokens": m_out,
+                "reasoning_tokens": m_reas,
+                "total_tokens": m_tot,
+                "estimated_cost_usd": estimate_cost_usd(
+                    m_prompt,
+                    m_out,
+                    reasoning_tokens=m_reas,
+                    input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+                    output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+                ),
+            }
+        )
+
     payload = {
         "synced_at": datetime.now(UTC).isoformat(),
         "project": cfg.langsmith_project,
@@ -421,9 +542,20 @@ def fetch_analytics_snapshot(
             "input": cfg.gemini_input_cost_per_1m,
             "output": cfg.gemini_output_cost_per_1m,
         },
+        "governance": {
+            "daily_token_quota": cfg.daily_token_quota,
+            "rate_limit_per_minute": cfg.rate_limit_per_minute,
+            "top_k": cfg.top_k,
+            "max_context_chunks": cfg.max_context_chunks,
+            "similarity_threshold": cfg.similarity_threshold,
+            "embed_model": cfg.gemini_embed_model,
+            "llm_model": cfg.gemini_model,
+            "fast_model": cfg.gemini_fast_model,
+        },
         "live_summary": overall,
         "latency_distribution": lat_buckets,
         "token_distribution": tok_buckets,
+        "model_breakdown": model_breakdown,
         "user_breakdown": user_breakdown,
         "experiments": experiments,
         "recent_runs": recent_runs,

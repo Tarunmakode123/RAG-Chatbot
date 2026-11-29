@@ -25,6 +25,7 @@ import { useTheme } from "@/hooks/useTheme";
 
 interface SummaryMetrics {
   total_runs: number;
+  throughput_per_hour?: number;
   latency_min_ms?: number;
   latency_p50_ms: number;
   latency_p95_ms: number;
@@ -42,19 +43,51 @@ interface SummaryMetrics {
   embedding_calls?: number;
   llm_calls?: number;
   total_api_calls?: number;
+  llm_retries?: number;
   avg_tokens_per_query: number;
   estimated_cost_usd: number;
   cost_per_1k_queries_usd: number;
+  error_count?: number;
   error_rate: number;
   guardrail_block_count: number;
   guardrail_block_rate: number;
   quota_blocked_count: number;
   cache_hits: number;
   cache_hit_rate: number;
+  avg_best_score?: number | null;
+  avg_similarity_score?: number | null;
+  avg_raw_chunks?: number;
+  avg_kept_chunks?: number;
+  pruned_count?: number;
+  pruned_rate?: number;
+  not_found_count?: number;
+  not_found_rate?: number;
   thumbs_count: number;
   thumbs_up_rate: number | null;
   avg_faithfulness: number | null;
   avg_answer_relevancy: number | null;
+}
+
+interface ModelBreakdownRow {
+  model: string;
+  role: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+interface GovernanceConfig {
+  daily_token_quota: number;
+  rate_limit_per_minute: number;
+  top_k: number;
+  max_context_chunks: number;
+  similarity_threshold: number;
+  embed_model: string;
+  llm_model: string;
+  fast_model?: string;
 }
 
 interface UserBreakdownRow extends SummaryMetrics {
@@ -104,6 +137,7 @@ interface AnalyticsPayload {
   langsmith_connected: boolean;
   langsmith_error: string | null;
   pricing_per_1m_usd: { input: number; output: number };
+  governance?: GovernanceConfig;
   live_summary: SummaryMetrics;
   latency_distribution?: {
     under_500ms: number;
@@ -117,6 +151,7 @@ interface AnalyticsPayload {
     tok_601_1000: number;
     over_1000_tok: number;
   };
+  model_breakdown?: ModelBreakdownRow[];
   user_breakdown?: UserBreakdownRow[];
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
@@ -126,7 +161,7 @@ interface AnalyticsPayload {
   };
 }
 
-type DrilldownTab = "latency" | "tokens" | "cache" | "safety" | null;
+type DrilldownTab = "tokens" | "performance" | "rag" | "safety" | null;
 
 function pctDelta(before: number, after: number): string {
   if (!before) return "—";
@@ -148,7 +183,7 @@ export default function AnalyticsPage() {
   const [data, setData] = useState<AnalyticsPayload | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
-  const [activePanel, setActivePanel] = useState<DrilldownTab>("latency");
+  const [activePanel, setActivePanel] = useState<DrilldownTab>("tokens");
 
   const fetchMetrics = useCallback(
     async (forceRefresh = false) => {
@@ -332,7 +367,7 @@ export default function AnalyticsPage() {
           </div>
         )}
 
-        {/* Clickable KPI Cards */}
+        {/* 4 Core Observability Pillars */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <button
             type="button"
@@ -344,7 +379,7 @@ export default function AnalyticsPage() {
             }`}
           >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>Tokens &amp; Est. Cost</span>
+              <span>Token &amp; Cost</span>
               <Coins className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
@@ -353,7 +388,8 @@ export default function AnalyticsPage() {
             </div>
             <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                ${summary?.cost_per_1k_queries_usd.toFixed(3) ?? "0.000"} / 1k
+                ${summary?.cost_per_1k_queries_usd.toFixed(3) ?? "0.000"} / 1k · Quotas:{" "}
+                {summary?.quota_blocked_count ?? 0}
               </span>
               <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
                 Inspect
@@ -368,15 +404,15 @@ export default function AnalyticsPage() {
 
           <button
             type="button"
-            onClick={() => togglePanel("latency")}
+            onClick={() => togglePanel("performance")}
             className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
-              activePanel === "latency"
+              activePanel === "performance"
                 ? "border-teal-500 ring-2 ring-teal-500/20"
                 : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
             }`}
           >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>Latency (p50 / p95)</span>
+              <span>Performance</span>
               <Gauge className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
@@ -387,12 +423,12 @@ export default function AnalyticsPage() {
             </div>
             <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                Avg: {summary ? `${Math.round(summary.avg_latency_ms)} ms` : "—"} · Runs:{" "}
-                {summary?.total_runs ?? 0}
+                {summary?.total_runs ?? 0} runs · Err: {fmtPct(summary?.error_rate)} · Retries:{" "}
+                {summary?.llm_retries ?? 0}
               </span>
               <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
                 Inspect
-                {activePanel === "latency" ? (
+                {activePanel === "performance" ? (
                   <ChevronUp className="h-3 w-3" />
                 ) : (
                   <ChevronDown className="h-3 w-3" />
@@ -403,27 +439,35 @@ export default function AnalyticsPage() {
 
           <button
             type="button"
-            onClick={() => togglePanel("cache")}
+            onClick={() => togglePanel("rag")}
             className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
-              activePanel === "cache"
+              activePanel === "rag"
                 ? "border-teal-500 ring-2 ring-teal-500/20"
                 : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
             }`}
           >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>Cache &amp; Quota Savings</span>
+              <span>RAG Analytics</span>
               <DatabaseZap className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
-              {fmtPct(summary?.cache_hit_rate)}
+              {summary?.avg_best_score !== null && summary?.avg_best_score !== undefined
+                ? summary.avg_best_score.toFixed(3)
+                : fmtPct(summary?.cache_hit_rate)}{" "}
+              <span className="text-xs font-normal text-slate-500">
+                {summary?.avg_best_score !== null && summary?.avg_best_score !== undefined
+                  ? "best score"
+                  : "cache hit"}
+              </span>
             </div>
             <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                Hits: {summary?.cache_hits ?? 0} · Blocks: {summary?.quota_blocked_count ?? 0}
+                Chunks: {summary?.avg_kept_chunks ?? 0}/{summary?.avg_raw_chunks ?? 0} · Cache:{" "}
+                {summary?.cache_hits ?? 0}
               </span>
               <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
                 Inspect
-                {activePanel === "cache" ? (
+                {activePanel === "rag" ? (
                   <ChevronUp className="h-3 w-3" />
                 ) : (
                   <ChevronDown className="h-3 w-3" />
@@ -442,7 +486,7 @@ export default function AnalyticsPage() {
             }`}
           >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>Safety &amp; Quality</span>
+              <span>Quality &amp; Safety</span>
               <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
             </div>
             <div className="mt-2 flex items-baseline gap-2 text-2xl font-bold text-slate-900 dark:text-white">
@@ -452,7 +496,12 @@ export default function AnalyticsPage() {
               </span>
             </div>
             <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              <span>Blocks: {fmtPct(summary?.guardrail_block_rate)}</span>
+              <span>
+                Blocks: {fmtPct(summary?.guardrail_block_rate)} · Faith:{" "}
+                {summary?.avg_faithfulness !== null && summary?.avg_faithfulness !== undefined
+                  ? summary.avg_faithfulness.toFixed(2)
+                  : "—"}
+              </span>
               <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
                 Inspect
                 {activePanel === "safety" ? (
@@ -465,13 +514,13 @@ export default function AnalyticsPage() {
           </button>
         </section>
 
-        {/* Admin Drill-Down Panel */}
-        {activePanel === "latency" && (
+        {/* Pillar 2 Drill-Down: Performance (Latency, Throughput, Errors, Retries) */}
+        {activePanel === "performance" && (
           <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Admin Latency Monitor (All Users &amp; Percentiles)
+                  Performance Monitor (Latency, Throughput, Errors &amp; Retries)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   Calculated from real LangSmith trace durations (<code className="font-mono">end_time - start_time</code>).
@@ -511,9 +560,57 @@ export default function AnalyticsPage() {
               ))}
             </div>
 
+            {/* Throughput, Errors & Retries Strip */}
+            <div className="mt-3 grid gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/30">
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Throughput
+                </span>
+                <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary?.throughput_per_hour ?? 0} req/hr
+                </span>
+                <span className="mt-0.5 block font-mono text-[10px] text-slate-400">
+                  Across {hours}h window
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/30">
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Total Requests
+                </span>
+                <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary?.total_runs ?? 0}
+                </span>
+                <span className="mt-0.5 block font-mono text-[10px] text-slate-400">
+                  Root LangSmith runs
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/30">
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Error Rate
+                </span>
+                <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {fmtPct(summary?.error_rate)}
+                </span>
+                <span className="mt-0.5 block font-mono text-[10px] text-slate-400">
+                  {summary?.error_count ?? 0} failed runs
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-800/30">
+                <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  LLM JSON Retries
+                </span>
+                <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary?.llm_retries ?? 0}
+                </span>
+                <span className="mt-0.5 block font-mono text-[10px] text-slate-400">
+                  Schema validation retries
+                </span>
+              </div>
+            </div>
+
             {/* Latency Distribution */}
             {dist && (
-              <div className="mt-5 grid gap-3 sm:grid-cols-4">
+              <div className="mt-4 grid gap-3 sm:grid-cols-4">
                 {[
                   { label: "< 500 ms (Cache / Guardrail)", count: dist.under_500ms, color: "bg-emerald-500" },
                   { label: "500–2000 ms (Fast RAG)", count: dist.ms_500_2000, color: "bg-teal-500" },
@@ -538,51 +635,6 @@ export default function AnalyticsPage() {
                 })}
               </div>
             )}
-
-            {/* Per-User Latency Breakdown */}
-            <div className="mt-6">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                <Users className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-                <span>Per-User Latency &amp; Token Breakdown (Anonymized IDs)</span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
-                      <th className="py-2 pr-4">User Hash</th>
-                      <th className="py-2 pr-4">Requests</th>
-                      <th className="py-2 pr-4">p50</th>
-                      <th className="py-2 pr-4">p95</th>
-                      <th className="py-2 pr-4">Avg</th>
-                      <th className="py-2 pr-4">Tokens</th>
-                      <th className="py-2">Cache Hits</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
-                      <tr>
-                        <td colSpan={7} className="py-4 text-center text-slate-500">
-                          No user sessions recorded in this window yet.
-                        </td>
-                      </tr>
-                    )}
-                    {data?.user_breakdown?.map((u) => (
-                      <tr key={u.user_hash}>
-                        <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                          {u.user_hash}
-                        </td>
-                        <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
-                        <td className="py-2 pr-4 font-mono">{Math.round(u.latency_p50_ms)} ms</td>
-                        <td className="py-2 pr-4 font-mono">{Math.round(u.latency_p95_ms)} ms</td>
-                        <td className="py-2 pr-4 font-mono">{Math.round(u.avg_latency_ms)} ms</td>
-                        <td className="py-2 pr-4 font-mono">{u.total_tokens}</td>
-                        <td className="py-2 font-mono">{u.cache_hits}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
           </section>
         )}
 
@@ -854,132 +906,137 @@ export default function AnalyticsPage() {
               </div>
             )}
 
-            {/* Per-User Token & Cost Breakdown */}
-            <div className="mt-6">
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                  <Users className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
-                  <span>Per-User Token &amp; Cost Breakdown (Anonymized IDs)</span>
-                </div>
-                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  Rates: ${data?.pricing_per_1m_usd.input}/1M in · ${data?.pricing_per_1m_usd.output}/1M out
+            {/* Budget & Spending Limit Status */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-800/40">
+              <span className="text-slate-600 dark:text-slate-300">
+                Daily Per-User Budget:{" "}
+                <strong className="font-mono text-slate-900 dark:text-white">
+                  {(data?.governance?.daily_token_quota ?? 15000).toLocaleString()} tok/day
+                </strong>{" "}
+                · Rate Limit:{" "}
+                <strong className="font-mono text-slate-900 dark:text-white">
+                  {data?.governance?.rate_limit_per_minute ?? 20} req/min
+                </strong>
+              </span>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                Quota Blocks: {summary.quota_blocked_count} · Est. Spend: $
+                {summary.estimated_cost_usd.toFixed(5)}
+              </span>
+            </div>
+          </section>
+        )}
+
+        {/* Pillar 3 Drill-Down: RAG Analytics (Retrieval, Chunks, Pruning, Cache) */}
+        {activePanel === "rag" && summary && (
+          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  RAG Analytics (Retrieval, Chunks, Score Pruning &amp; Cache)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Tracks Pinecone vector search similarity, score-gap context pruning, unanswerable fallback rate, and 2-tier cache hits.
+                </p>
+              </div>
+              <a
+                href={langsmithUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+              >
+                <span>Inspect Retrieval Spans</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Avg Best Similarity</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary.avg_best_score !== null && summary.avg_best_score !== undefined
+                    ? summary.avg_best_score.toFixed(3)
+                    : "—"}
+                </p>
+                <span className="font-mono text-[10px] text-slate-400">
+                  Threshold ≥ {data?.governance?.similarity_threshold ?? 0.62}
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
-                      <th className="py-2 pr-4">User Hash</th>
-                      <th className="py-2 pr-4">Requests</th>
-                      <th className="py-2 pr-4">Retrieval (Emb)</th>
-                      <th className="py-2 pr-4">Gen Prompt</th>
-                      <th className="py-2 pr-4">Output (Vis)</th>
-                      <th className="py-2 pr-4">Reasoning</th>
-                      <th className="py-2 pr-4">Gemini Out</th>
-                      <th className="py-2 pr-4">Grand Total</th>
-                      <th className="py-2 pr-4">Calls (Ret / Gen)</th>
-                      <th className="py-2 pr-4">Avg / Query</th>
-                      <th className="py-2 pr-4">Est. Cost</th>
-                      <th className="py-2">Quota Blocks</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
-                      <tr>
-                        <td colSpan={12} className="py-4 text-center text-slate-500">
-                          No user token usage recorded in this window yet.
-                        </td>
-                      </tr>
-                    )}
-                    {data?.user_breakdown?.map((u) => {
-                      const uEmb = u.embedding_tokens ?? 0;
-                      const uReasoning =
-                        u.reasoning_tokens ??
-                        Math.max(0, u.total_tokens - (u.prompt_tokens + u.output_tokens));
-                      const uGeminiOut = u.gemini_output_tokens ?? u.output_tokens + uReasoning;
-                      const uGrandTotal = u.combined_total_tokens ?? uEmb + u.total_tokens;
-                      return (
-                        <tr key={u.user_hash}>
-                          <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                            {u.user_hash}
-                          </td>
-                          <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
-                          <td className="py-2 pr-4 font-mono">{uEmb.toLocaleString()}</td>
-                          <td className="py-2 pr-4 font-mono">{u.prompt_tokens.toLocaleString()}</td>
-                          <td className="py-2 pr-4 font-mono">{u.output_tokens.toLocaleString()}</td>
-                          <td className="py-2 pr-4 font-mono text-amber-700 dark:text-amber-300">
-                            {uReasoning.toLocaleString()}
-                          </td>
-                          <td className="py-2 pr-4 font-mono text-teal-700 dark:text-teal-300">
-                            {uGeminiOut.toLocaleString()}
-                          </td>
-                          <td className="py-2 pr-4 font-mono font-semibold">
-                            {uGrandTotal.toLocaleString()}
-                          </td>
-                          <td className="py-2 pr-4 font-mono text-[11px]">
-                            {u.embedding_calls ?? 0} / {u.llm_calls ?? 0}
-                          </td>
-                          <td className="py-2 pr-4 font-mono">{u.avg_tokens_per_query}</td>
-                          <td className="py-2 pr-4 font-mono">${u.estimated_cost_usd.toFixed(5)}</td>
-                          <td className="py-2 font-mono">{u.quota_blocked_count}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Chunks Kept / Raw</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary.avg_kept_chunks ?? 0} / {summary.avg_raw_chunks ?? 0}
+                </p>
+                <span className="font-mono text-[10px] text-slate-400">
+                  top_k={data?.governance?.top_k ?? 6} · cap={data?.governance?.max_context_chunks ?? 4}
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Context Pruning Rate</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {fmtPct(summary.pruned_rate)}
+                </p>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {summary.pruned_count ?? 0} pruned runs
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Pinecone Cache Hit</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {fmtPct(summary.cache_hit_rate)}
+                </p>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {summary.cache_hits} exact + semantic hits
+                </span>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Not-Found / Abstain</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {fmtPct(summary.not_found_rate)}
+                </p>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {summary.not_found_count ?? 0} ungrounded queries
+                </span>
               </div>
             </div>
           </section>
         )}
 
-        {activePanel === "cache" && summary && (
-          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Cache &amp; Quota Governance Breakdown
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Tier-1 Exact Cache + Tier-2 Pinecone Semantic Cache hits skip Gemini generation (0 LLM tokens), while per-user daily quotas cap runaway spend.
-            </p>
-            <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs">
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Cache Hits</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.cache_hits}</p>
-              </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Cache Hit Rate</span>
-                <p className="mt-1 font-mono text-lg font-bold">{fmtPct(summary.cache_hit_rate)}</p>
-              </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Daily Quota Blocks</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.quota_blocked_count}</p>
-              </div>
-            </div>
-          </section>
-        )}
-
+        {/* Pillar 4 Drill-Down: Quality & Safety */}
         {activePanel === "safety" && summary && (
           <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Safety, Guardrails &amp; Online Evaluation
+              Quality, Groundedness &amp; Safety
             </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Combines prompt-injection / off-topic guardrails, PII redaction, user feedback, and online faithfulness &amp; relevancy scores.
+            </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Guardrail Blocks</span>
-                <p className="mt-1 font-mono text-lg font-bold">{summary.guardrail_block_count}</p>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Guardrail Blocks</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {summary.guardrail_block_count}{" "}
+                  <span className="text-xs font-normal text-slate-500">
+                    ({fmtPct(summary.guardrail_block_rate)})
+                  </span>
+                </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Error Rate</span>
-                <p className="mt-1 font-mono text-lg font-bold">{fmtPct(summary.error_rate)}</p>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">User Feedback (👍)</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                  {fmtPct(summary.thumbs_up_rate)}{" "}
+                  <span className="text-xs font-normal text-slate-500">
+                    ({summary.thumbs_count})
+                  </span>
+                </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Online Faithfulness</span>
-                <p className="mt-1 font-mono text-lg font-bold">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Online Faithfulness</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
                   {summary.avg_faithfulness !== null ? summary.avg_faithfulness.toFixed(3) : "—"}
                 </p>
               </div>
-              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                <span className="text-slate-500">Answer Relevancy</span>
-                <p className="mt-1 font-mono text-lg font-bold">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50">
+                <span className="text-slate-500 dark:text-slate-400">Answer Relevancy</span>
+                <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
                   {summary.avg_answer_relevancy !== null
                     ? summary.avg_answer_relevancy.toFixed(3)
                     : "—"}
@@ -988,6 +1045,152 @@ export default function AnalyticsPage() {
             </div>
           </section>
         )}
+
+        {/* Pillar 5 (Full Width): Admin & User Analytics */}
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Admin &amp; User Analytics
+                </h2>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Per-user consumption, model usage split, daily quotas, spending limits, and usage trends.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="rounded-lg bg-slate-100 px-2.5 py-1 dark:bg-slate-800">
+                Quota: {(data?.governance?.daily_token_quota ?? 15000).toLocaleString()} tok/day
+              </span>
+              <span className="rounded-lg bg-slate-100 px-2.5 py-1 dark:bg-slate-800">
+                Rate: {data?.governance?.rate_limit_per_minute ?? 20} req/min
+              </span>
+              <span className="rounded-lg bg-slate-100 px-2.5 py-1 dark:bg-slate-800">
+                Rates: ${data?.pricing_per_1m_usd.input ?? 0.15}/1M in · $
+                {data?.pricing_per_1m_usd.output ?? 0.6}/1M out
+              </span>
+            </div>
+          </div>
+
+          {/* Per-Model Usage Breakdown (Matches AI Studio "Usage per model") */}
+          <div className="mt-5">
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Usage Per Model (Retrieval vs. Generator)
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
+                    <th className="py-2 pr-4">Model</th>
+                    <th className="py-2 pr-4">RAG Role</th>
+                    <th className="py-2 pr-4">Calls</th>
+                    <th className="py-2 pr-4">Input Tokens</th>
+                    <th className="py-2 pr-4">Output (Visible)</th>
+                    <th className="py-2 pr-4">Reasoning</th>
+                    <th className="py-2 pr-4">Total Tokens</th>
+                    <th className="py-2">Est. Cost</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {(!data?.model_breakdown || data.model_breakdown.length === 0) && (
+                    <tr>
+                      <td colSpan={8} className="py-3 text-center text-slate-500">
+                        No model usage recorded in this window yet.
+                      </td>
+                    </tr>
+                  )}
+                  {data?.model_breakdown?.map((m) => (
+                    <tr key={`${m.role}-${m.model}`}>
+                      <td className="py-2 pr-4 font-mono font-semibold text-slate-800 dark:text-slate-100">
+                        {m.model}
+                      </td>
+                      <td className="py-2 pr-4 text-slate-600 dark:text-slate-300">{m.role}</td>
+                      <td className="py-2 pr-4 font-mono">{m.calls}</td>
+                      <td className="py-2 pr-4 font-mono">{m.input_tokens.toLocaleString()}</td>
+                      <td className="py-2 pr-4 font-mono">{m.output_tokens.toLocaleString()}</td>
+                      <td className="py-2 pr-4 font-mono text-amber-700 dark:text-amber-300">
+                        {m.reasoning_tokens.toLocaleString()}
+                      </td>
+                      <td className="py-2 pr-4 font-mono font-semibold">
+                        {m.total_tokens.toLocaleString()}
+                      </td>
+                      <td className="py-2 font-mono">${m.estimated_cost_usd.toFixed(5)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Unified Per-User Consumption, Latency, Quota & Cost Table */}
+          <div className="mt-6">
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Per-User Consumption, Latency &amp; Quota Breakdown (Anonymized IDs)
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
+                    <th className="py-2 pr-4">User Hash</th>
+                    <th className="py-2 pr-4">Requests</th>
+                    <th className="py-2 pr-4">p50 / p95</th>
+                    <th className="py-2 pr-4">Retrieval (Emb)</th>
+                    <th className="py-2 pr-4">Gen Prompt</th>
+                    <th className="py-2 pr-4">Output (Vis)</th>
+                    <th className="py-2 pr-4">Reasoning</th>
+                    <th className="py-2 pr-4">Grand Total</th>
+                    <th className="py-2 pr-4">Calls (Ret / Gen)</th>
+                    <th className="py-2 pr-4">Est. Cost</th>
+                    <th className="py-2">Quota Blocks</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
+                    <tr>
+                      <td colSpan={11} className="py-4 text-center text-slate-500">
+                        No user activity recorded in this window yet.
+                      </td>
+                    </tr>
+                  )}
+                  {data?.user_breakdown?.map((u) => {
+                    const uEmb = u.embedding_tokens ?? 0;
+                    const uReasoning =
+                      u.reasoning_tokens ??
+                      Math.max(0, u.total_tokens - (u.prompt_tokens + u.output_tokens));
+                    const uGrandTotal = u.combined_total_tokens ?? uEmb + u.total_tokens;
+                    return (
+                      <tr key={u.user_hash}>
+                        <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                          {u.user_hash}
+                        </td>
+                        <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
+                        <td className="py-2 pr-4 font-mono">
+                          {Math.round(u.latency_p50_ms)} / {Math.round(u.latency_p95_ms)} ms
+                        </td>
+                        <td className="py-2 pr-4 font-mono">{uEmb.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono">{u.prompt_tokens.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono">{u.output_tokens.toLocaleString()}</td>
+                        <td className="py-2 pr-4 font-mono text-amber-700 dark:text-amber-300">
+                          {uReasoning.toLocaleString()}
+                        </td>
+                        <td className="py-2 pr-4 font-mono font-semibold">
+                          {uGrandTotal.toLocaleString()}
+                        </td>
+                        <td className="py-2 pr-4 font-mono text-[11px]">
+                          {u.embedding_calls ?? 0} / {u.llm_calls ?? 0}
+                        </td>
+                        <td className="py-2 pr-4 font-mono">${u.estimated_cost_usd.toFixed(5)}</td>
+                        <td className="py-2 font-mono">{u.quota_blocked_count}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
 
         {/* Before vs After Benchmark Comparison */}
         <section className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
