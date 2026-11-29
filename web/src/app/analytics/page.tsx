@@ -30,11 +30,15 @@ interface SummaryMetrics {
   latency_p95_ms: number;
   latency_max_ms?: number;
   avg_latency_ms: number;
+  embedding_tokens?: number;
+  embedding_tokens_estimated?: boolean;
   prompt_tokens: number;
+  combined_input_tokens?: number;
   output_tokens: number;
   reasoning_tokens?: number;
   gemini_output_tokens?: number;
   total_tokens: number;
+  combined_total_tokens?: number;
   embedding_calls?: number;
   llm_calls?: number;
   total_api_calls?: number;
@@ -63,11 +67,14 @@ interface RecentRun {
   user_hash?: string;
   timestamp: string;
   latency_ms: number;
+  embedding_tokens?: number;
   prompt_tokens?: number;
+  combined_input_tokens?: number;
   output_tokens?: number;
   reasoning_tokens?: number;
   gemini_output_tokens?: number;
   total_tokens: number;
+  combined_total_tokens?: number;
   embedding_calls?: number;
   llm_calls?: number;
   cache_status: string;
@@ -613,50 +620,47 @@ export default function AnalyticsPage() {
               </div>
             </div>
 
-            {/* 6-Column Separate Token & Cost Strip */}
+            {/* Separate Component Cards + Combined Sum Cards */}
             {(() => {
+              const embTok = summary.embedding_tokens ?? 0;
+              const combinedInTok =
+                summary.combined_input_tokens ?? embTok + summary.prompt_tokens;
               const reasoningTok =
                 summary.reasoning_tokens ??
                 Math.max(0, summary.total_tokens - (summary.prompt_tokens + summary.output_tokens));
               const geminiOutTok =
                 summary.gemini_output_tokens ?? summary.output_tokens + reasoningTok;
+              const combinedTotalTok =
+                summary.combined_total_tokens ?? embTok + summary.total_tokens;
               const embCalls = summary.embedding_calls ?? 0;
               const llmCalls = summary.llm_calls ?? 0;
               const totalCalls = summary.total_api_calls ?? embCalls + llmCalls;
+              const embTag = summary.embedding_tokens_estimated ? "~est" : "exact";
 
               return (
                 <>
-                  <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {/* Row 1: All 4 Separate Raw Token Components */}
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {[
                       {
-                        label: "Prompt Tokens",
-                        val: summary.prompt_tokens.toLocaleString(),
-                        hint: "LLM input prompt",
+                        label: "a. Embedding Tokens",
+                        val: embTok.toLocaleString(),
+                        hint: `gemini-embedding-001 (${embTag})`,
                       },
                       {
-                        label: "Output (Visible)",
+                        label: "b. Generator Prompt Tokens",
+                        val: summary.prompt_tokens.toLocaleString(),
+                        hint: "gemini-2.5-flash input",
+                      },
+                      {
+                        label: "b. Output (Visible)",
                         val: summary.output_tokens.toLocaleString(),
                         hint: "candidates_token_count",
                       },
                       {
-                        label: "Reasoning Tokens",
+                        label: "b. Reasoning Tokens",
                         val: reasoningTok.toLocaleString(),
                         hint: "total − (prompt + output)",
-                      },
-                      {
-                        label: "Total Tokens",
-                        val: summary.total_tokens.toLocaleString(),
-                        hint: `${summary.prompt_tokens} + ${summary.output_tokens} + ${reasoningTok}`,
-                      },
-                      {
-                        label: "Avg / Query",
-                        val: `${summary.avg_tokens_per_query} tok`,
-                        hint: `Across ${summary.total_runs} runs`,
-                      },
-                      {
-                        label: "Est. Cost / 1k",
-                        val: `$${summary.cost_per_1k_queries_usd.toFixed(4)}`,
-                        hint: "Billed on (out + reasoning)",
                       },
                     ].map((stat) => (
                       <div
@@ -676,13 +680,66 @@ export default function AnalyticsPage() {
                     ))}
                   </div>
 
+                  {/* Row 2: Summed Totals & Cost */}
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    {[
+                      {
+                        label: "Combined Input (Emb + Prompt)",
+                        val: combinedInTok.toLocaleString(),
+                        hint: `${embTok} + ${summary.prompt_tokens} (AI Studio Input)`,
+                      },
+                      {
+                        label: "Gemini Output (Vis + Reas)",
+                        val: geminiOutTok.toLocaleString(),
+                        hint: `${summary.output_tokens} + ${reasoningTok} (AI Studio Output)`,
+                      },
+                      {
+                        label: "Grand Total (Emb + Generator)",
+                        val: combinedTotalTok.toLocaleString(),
+                        hint: `Emb ${embTok} + Gen ${summary.total_tokens} · Avg ${summary.avg_tokens_per_query}/q`,
+                      },
+                      {
+                        label: "Est. Cost / 1k Queries",
+                        val: `$${summary.cost_per_1k_queries_usd.toFixed(4)}`,
+                        hint: "Billed on (emb + in + out + reas)",
+                      },
+                    ].map((stat) => (
+                      <div
+                        key={stat.label}
+                        className="rounded-xl border border-teal-200/70 bg-teal-50/40 p-3 dark:border-teal-900/50 dark:bg-teal-950/20"
+                      >
+                        <span className="block text-[11px] font-medium text-teal-800 dark:text-teal-300">
+                          {stat.label}
+                        </span>
+                        <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                          {stat.val}
+                        </span>
+                        <span className="mt-0.5 block font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {stat.hint}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
                   {/* Separate Math Reconciliation & 2-Way Gemini API Call Breakdown */}
                   <div className="mt-4 grid gap-4 lg:grid-cols-2">
                     <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-slate-800/30">
                       <div className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                        Gemini AI Studio Token Addition (Live Breakdown)
+                        Gemini AI Studio Token Addition (Embedding + Generator)
                       </div>
                       <div className="mt-3 space-y-2 font-mono text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 dark:bg-slate-900/70">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            Combined Input (Emb + Prompt)
+                          </span>
+                          <span className="font-semibold text-teal-700 dark:text-teal-300">
+                            {embTok.toLocaleString()} + {summary.prompt_tokens.toLocaleString()} ={" "}
+                            <span className="underline decoration-teal-500/60">
+                              {combinedInTok.toLocaleString()}
+                            </span>{" "}
+                            (AI Studio Input)
+                          </span>
+                        </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 dark:bg-slate-900/70">
                           <span className="text-slate-600 dark:text-slate-300">
                             Visible Output + Reasoning
@@ -707,20 +764,15 @@ export default function AnalyticsPage() {
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-3 py-2 dark:bg-slate-900/70">
                           <span className="text-slate-600 dark:text-slate-300">
-                            Prompt + Visible + Reasoning
+                            Emb + Prompt + Vis + Reas
                           </span>
                           <span className="font-bold text-slate-900 dark:text-white">
-                            {summary.prompt_tokens.toLocaleString()} +{" "}
+                            {embTok.toLocaleString()} + {summary.prompt_tokens.toLocaleString()} +{" "}
                             {summary.output_tokens.toLocaleString()} + {reasoningTok.toLocaleString()} ={" "}
-                            {summary.total_tokens.toLocaleString()} Total
+                            {combinedTotalTok.toLocaleString()} Total
                           </span>
                         </div>
                       </div>
-                      <p className="mt-2.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                        Note: Gemini AI Studio Input also adds separate Embedding API query tokens
-                        (~11 tok/query), which Gemini&apos;s <code className="font-mono">embed_content</code>{" "}
-                        SDK response omits.
-                      </p>
                     </div>
 
                     <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-slate-800/30">
@@ -736,33 +788,35 @@ export default function AnalyticsPage() {
                         <div className="flex items-center justify-between rounded-lg bg-white px-3 py-2 dark:bg-slate-900/70">
                           <div>
                             <span className="font-semibold text-slate-800 dark:text-slate-100">
-                              a. Embedding Call
+                              a. Embedding Call ({embTok.toLocaleString()} tok in)
                             </span>
                             <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                              <code className="font-mono">gemini-embedding-001</code> in retrieve node
+                              <code className="font-mono">gemini-embedding-001</code> · counted via Gemini{" "}
+                              <code className="font-mono">count_tokens</code>
                             </span>
                           </div>
                           <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                            {embCalls}
+                            {embCalls} calls
                           </span>
                         </div>
                         <div className="flex items-center justify-between rounded-lg bg-white px-3 py-2 dark:bg-slate-900/70">
                           <div>
                             <span className="font-semibold text-slate-800 dark:text-slate-100">
-                              b. LLM Call (Generator)
+                              b. LLM Call — Generator ({summary.total_tokens.toLocaleString()} tok)
                             </span>
                             <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-                              <code className="font-mono">gemini-2.5-flash</code> prompt + reasoning + JSON answer
+                              <code className="font-mono">gemini-2.5-flash</code> · {summary.prompt_tokens} in +{" "}
+                              {summary.output_tokens} vis + {reasoningTok} reas
                             </span>
                           </div>
                           <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
-                            {llmCalls}
+                            {llmCalls} calls
                           </span>
                         </div>
                         <div className="flex items-center justify-between rounded-lg border border-dashed border-slate-300 bg-white/70 px-3 py-1.5 font-mono text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-300">
-                          <span>Combined Gemini API Requests</span>
+                          <span>Combined Gemini API Totals</span>
                           <span className="font-bold text-slate-900 dark:text-white">
-                            {embCalls} emb + {llmCalls} llm = {totalCalls} calls
+                            {totalCalls} calls · {combinedTotalTok.toLocaleString()} tok
                           </span>
                         </div>
                       </div>
@@ -817,11 +871,12 @@ export default function AnalyticsPage() {
                     <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
                       <th className="py-2 pr-4">User Hash</th>
                       <th className="py-2 pr-4">Requests</th>
-                      <th className="py-2 pr-4">Prompt</th>
+                      <th className="py-2 pr-4">Emb In</th>
+                      <th className="py-2 pr-4">Gen Prompt</th>
                       <th className="py-2 pr-4">Output (Vis)</th>
                       <th className="py-2 pr-4">Reasoning</th>
                       <th className="py-2 pr-4">Gemini Out</th>
-                      <th className="py-2 pr-4">Total</th>
+                      <th className="py-2 pr-4">Grand Total</th>
                       <th className="py-2 pr-4">Calls (E / L)</th>
                       <th className="py-2 pr-4">Avg / Query</th>
                       <th className="py-2 pr-4">Est. Cost</th>
@@ -831,22 +886,25 @@ export default function AnalyticsPage() {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                     {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
                       <tr>
-                        <td colSpan={11} className="py-4 text-center text-slate-500">
+                        <td colSpan={12} className="py-4 text-center text-slate-500">
                           No user token usage recorded in this window yet.
                         </td>
                       </tr>
                     )}
                     {data?.user_breakdown?.map((u) => {
+                      const uEmb = u.embedding_tokens ?? 0;
                       const uReasoning =
                         u.reasoning_tokens ??
                         Math.max(0, u.total_tokens - (u.prompt_tokens + u.output_tokens));
                       const uGeminiOut = u.gemini_output_tokens ?? u.output_tokens + uReasoning;
+                      const uGrandTotal = u.combined_total_tokens ?? uEmb + u.total_tokens;
                       return (
                         <tr key={u.user_hash}>
                           <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
                             {u.user_hash}
                           </td>
                           <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
+                          <td className="py-2 pr-4 font-mono">{uEmb.toLocaleString()}</td>
                           <td className="py-2 pr-4 font-mono">{u.prompt_tokens.toLocaleString()}</td>
                           <td className="py-2 pr-4 font-mono">{u.output_tokens.toLocaleString()}</td>
                           <td className="py-2 pr-4 font-mono text-amber-700 dark:text-amber-300">
@@ -856,7 +914,7 @@ export default function AnalyticsPage() {
                             {uGeminiOut.toLocaleString()}
                           </td>
                           <td className="py-2 pr-4 font-mono font-semibold">
-                            {u.total_tokens.toLocaleString()}
+                            {uGrandTotal.toLocaleString()}
                           </td>
                           <td className="py-2 pr-4 font-mono text-[11px]">
                             {u.embedding_calls ?? 0} / {u.llm_calls ?? 0}
@@ -1067,12 +1125,14 @@ export default function AnalyticsPage() {
                       {Math.round(run.latency_ms)} ms
                     </td>
                     <td className="py-2.5 pr-4 font-mono text-slate-800 dark:text-slate-200">
-                      <span>{run.total_tokens}</span>
-                      {run.total_tokens > 0 && run.prompt_tokens !== undefined && (
-                        <span className="block text-[10px] text-slate-400 dark:text-slate-500">
-                          {run.prompt_tokens}p + {run.output_tokens ?? 0}v + {run.reasoning_tokens ?? 0}r
-                        </span>
-                      )}
+                      <span>{run.combined_total_tokens ?? run.total_tokens}</span>
+                      {(run.combined_total_tokens ?? run.total_tokens) > 0 &&
+                        run.prompt_tokens !== undefined && (
+                          <span className="block text-[10px] text-slate-400 dark:text-slate-500">
+                            {run.embedding_tokens ?? 0}e + {run.prompt_tokens}p + {run.output_tokens ?? 0}v +{" "}
+                            {run.reasoning_tokens ?? 0}r
+                          </span>
+                        )}
                     </td>
                     <td className="py-2.5 pr-4">
                       <span

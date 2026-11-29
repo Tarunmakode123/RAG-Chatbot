@@ -81,6 +81,7 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
             extra={
                 "metadata": {
                     "token_usage": {
+                        "embedding_tokens": 11,
                         "prompt_tokens": 544,
                         "output_tokens": 61,
                         "total_tokens": 695,
@@ -116,11 +117,14 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     assert payload["langsmith_connected"] is True
     assert payload["langsmith_project_url"] == "https://smith.langchain.com/o/org/projects/p/proj"
     assert payload["live_summary"]["total_runs"] == 1
+    assert payload["live_summary"]["embedding_tokens"] == 11
     assert payload["live_summary"]["prompt_tokens"] == 544
+    assert payload["live_summary"]["combined_input_tokens"] == 555
     assert payload["live_summary"]["output_tokens"] == 61
     assert payload["live_summary"]["reasoning_tokens"] == 90
     assert payload["live_summary"]["gemini_output_tokens"] == 151
     assert payload["live_summary"]["total_tokens"] == 695
+    assert payload["live_summary"]["combined_total_tokens"] == 706
     assert payload["live_summary"]["embedding_calls"] == 1
     assert payload["live_summary"]["llm_calls"] == 1
     assert payload["live_summary"]["total_api_calls"] == 2
@@ -157,3 +161,25 @@ def test_extract_token_usage_separates_reasoning_tokens() -> None:
         "total_tokens": 695,
         "llm_calls": 1,
     }
+
+
+def test_embed_query_with_usage_tracks_count_tokens() -> None:
+    from src.rag.retriever import embed_query_with_usage
+
+    class FakeModels:
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.1, 0.2])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=11)
+
+    vec, usage = embed_query_with_usage(
+        "How do I report an IT security incident?",
+        api_key="g-key",
+        model="gemini-embedding-001",
+        client=SimpleNamespace(models=FakeModels()),  # type: ignore[arg-type]
+    )
+    assert vec == [0.1, 0.2]
+    assert usage["embedding_calls"] == 1
+    assert usage["embedding_tokens"] == 11
+    assert usage["embedding_chars"] == 40

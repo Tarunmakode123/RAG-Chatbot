@@ -28,7 +28,7 @@ from src.rag.logging_utils import (
 from src.rag.models import ChatResponse, ChatTurn, RetrievedChunk, SourceCitation
 from src.rag.retriever import (
     PineconeRetriever,
-    embed_query,
+    embed_query_with_usage,
     load_cached_retriever,
     prune_and_balance_contexts,
 )
@@ -233,16 +233,13 @@ def build_rag_graph(
 
         api_key = cfg.require_api_key()
         embed_model = cfg.require_embed_model()
-        query_vec = embed_query(
+        query_vec, raw_embed_usage = embed_query_with_usage(
             retrieval_query,
             api_key=api_key,
             model=embed_model,
             client=genai_client,
         )
-        embed_usage = _merge_usage(
-            state.get("token_usage", {}),
-            {"embedding_calls": 1, "embedding_chars": len(retrieval_query)},
-        )
+        embed_usage = _merge_usage(state.get("token_usage", {}), raw_embed_usage)
 
         # Tier-2 Pinecone Semantic Cache lookup for clean single-turn queries.
         if active_cache is not None and not history and not pii_found:
@@ -254,8 +251,7 @@ def build_rag_graph(
                     {
                         "cache_status": "semantic",
                         "cache_similarity": round(sem_hit.similarity, 4),
-                        "embedding_calls": 1,
-                        "embedding_chars": len(retrieval_query),
+                        **raw_embed_usage,
                     }
                 )
                 return {
@@ -272,8 +268,7 @@ def build_rag_graph(
             {
                 "embed_model": embed_model,
                 "top_k": cfg.top_k,
-                "embedding_calls": 1,
-                "embedding_chars": len(retrieval_query),
+                **raw_embed_usage,
                 "chunk_ids": [c.chunk_id for c in contexts],
                 "scores": [round(c.score, 4) for c in contexts],
             }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -15,13 +17,28 @@ if TYPE_CHECKING:
 PINECONE_API_VERSION = "2024-07"
 
 
-def embed_query(
+def _extract_embed_tokens(response: object, count_result: object | None, query: str) -> int:
+    """Read Gemini embedding input tokens from metadata, count_tokens, or char fallback."""
+    usage = getattr(response, "usage_metadata", None)
+    if usage is not None:
+        tok = int(getattr(usage, "prompt_token_count", 0) or getattr(usage, "total_token_count", 0) or 0)
+        if tok > 0:
+            return tok
+    if count_result is not None:
+        tok = int(getattr(count_result, "total_tokens", 0) or 0)
+        if tok > 0:
+            return tok
+    stripped = query.strip()
+    return max(1, math.ceil(len(stripped) / 4)) if stripped else 0
+
+
+def embed_query_with_usage(
     query: str,
     api_key: str,
     model: str,
     client: genai.Client | None = None,
-) -> list[float]:
-    """Embed a search query using google-genai with RETRIEVAL_QUERY task type."""
+) -> tuple[list[float], dict[str, int]]:
+    """Embed a query and return both its vector and Gemini embedding token/call usage."""
     if client is None:
         from google import genai as google_genai
 
@@ -29,15 +46,52 @@ def embed_query(
 
     from google.genai import types
 
-    response = client.models.embed_content(
-        model=model,
-        contents=query,
-        config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
-    )
+    models_api = client.models
+    can_count = callable(getattr(models_api, "count_tokens", None))
+
+    def _run_embed() -> Any:
+        return models_api.embed_content(
+            model=model,
+            contents=query,
+            config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
+        )
+
+    def _run_count() -> Any:
+        try:
+            return models_api.count_tokens(model=model, contents=query)
+        except Exception:  # noqa: BLE001 - non-critical telemetry count fallback
+            return None
+
+    if can_count and query.strip():
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            embed_future = pool.submit(_run_embed)
+            count_future = pool.submit(_run_count)
+            response = embed_future.result()
+            count_result = count_future.result()
+    else:
+        response = _run_embed()
+        count_result = None
+
     embeddings = response.embeddings or []
     if not embeddings or not embeddings[0].values:
         raise RuntimeError("Gemini embedding API returned an empty query embedding.")
-    return list(embeddings[0].values)
+    embed_tokens = _extract_embed_tokens(response, count_result, query)
+    return list(embeddings[0].values), {
+        "embedding_calls": 1,
+        "embedding_tokens": embed_tokens,
+        "embedding_chars": len(query),
+    }
+
+
+def embed_query(
+    query: str,
+    api_key: str,
+    model: str,
+    client: genai.Client | None = None,
+) -> list[float]:
+    """Embed a search query using google-genai with RETRIEVAL_QUERY task type."""
+    vector, _ = embed_query_with_usage(query, api_key=api_key, model=model, client=client)
+    return vector
 
 
 def prune_and_balance_contexts(

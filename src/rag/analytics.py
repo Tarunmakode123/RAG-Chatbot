@@ -38,11 +38,12 @@ def estimate_cost_usd(
     output_tokens: int,
     *,
     reasoning_tokens: int = 0,
+    embedding_tokens: int = 0,
     input_cost_per_1m: float = 0.15,
     output_cost_per_1m: float = 0.60,
 ) -> float:
-    """Estimate USD cost from prompt, visible output, and reasoning token counts."""
-    cost = (prompt_tokens / 1_000_000.0) * input_cost_per_1m + (
+    """Estimate USD cost from embedding input, LLM prompt, visible output, and reasoning tokens."""
+    cost = ((prompt_tokens + embedding_tokens) / 1_000_000.0) * input_cost_per_1m + (
         (output_tokens + reasoning_tokens) / 1_000_000.0
     ) * output_cost_per_1m
     return round(cost, 6)
@@ -100,10 +101,30 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
     else:
         embedding_calls = 1 if (total_tokens > 0 or cache_status == "semantic") else 0
 
+    raw_emb_tok = int(usage.get("embedding_tokens") or metadata.get("embedding_tokens") or 0)
+    embedding_tokens_estimated = False
+    if raw_emb_tok > 0:
+        embedding_tokens = raw_emb_tok
+    elif embedding_calls > 0:
+        inputs = getattr(run, "inputs", None) or {}
+        question_txt = str(inputs.get("question") or "").strip() if isinstance(inputs, dict) else ""
+        chars = int(
+            usage.get("embedding_chars")
+            or metadata.get("embedding_chars")
+            or len(question_txt)
+        )
+        embedding_tokens = max(1, math.ceil(chars / 4)) if chars > 0 else 0
+        embedding_tokens_estimated = embedding_tokens > 0
+    else:
+        embedding_tokens = 0
+
     if "llm_calls" in usage or "llm_calls" in metadata:
         llm_calls = int(usage.get("llm_calls") or metadata.get("llm_calls") or 0)
     else:
         llm_calls = 1 if total_tokens > 0 else 0
+
+    combined_input_tokens = embedding_tokens + prompt_tokens
+    combined_total_tokens = embedding_tokens + total_tokens
     tags = list(getattr(run, "tags", None) or [])
     feedback_stats = getattr(run, "feedback_stats", None) or {}
 
@@ -130,11 +151,15 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         "run_url": str(getattr(run, "url", "") or ""),
         "timestamp": start_time.isoformat() if start_time else "",
         "latency_ms": latency_ms,
+        "embedding_tokens": embedding_tokens,
+        "embedding_tokens_estimated": embedding_tokens_estimated,
         "prompt_tokens": prompt_tokens,
+        "combined_input_tokens": combined_input_tokens,
         "output_tokens": output_tokens,
         "reasoning_tokens": reasoning_tokens,
         "gemini_output_tokens": gemini_output_tokens,
         "total_tokens": total_tokens,
+        "combined_total_tokens": combined_total_tokens,
         "embedding_calls": embedding_calls,
         "llm_calls": llm_calls,
         "total_api_calls": embedding_calls + llm_calls,
@@ -162,9 +187,13 @@ def summarize_normalized_runs(
     """Aggregate normalized run records into KPI summary metrics."""
     count = len(records)
     latencies = [r["latency_ms"] for r in records if r["latency_ms"] > 0]
+    total_embedding_tokens = sum(r.get("embedding_tokens", 0) for r in records)
+    any_emb_estimated = any(r.get("embedding_tokens_estimated", False) for r in records)
     total_prompt = sum(r["prompt_tokens"] for r in records)
+    total_combined_input = total_embedding_tokens + total_prompt
     total_output = sum(r["output_tokens"] for r in records)
     total_tokens = sum(r["total_tokens"] for r in records)
+    total_combined_tokens = total_embedding_tokens + total_tokens
     total_reasoning = sum(
         r.get(
             "reasoning_tokens",
@@ -193,6 +222,7 @@ def summarize_normalized_runs(
         total_prompt,
         total_output,
         reasoning_tokens=total_reasoning,
+        embedding_tokens=total_embedding_tokens,
         input_cost_per_1m=input_cost_per_1m,
         output_cost_per_1m=output_cost_per_1m,
     )
@@ -206,11 +236,15 @@ def summarize_normalized_runs(
         "latency_p95_ms": _percentile(latencies, 95),
         "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+        "embedding_tokens": total_embedding_tokens,
+        "embedding_tokens_estimated": any_emb_estimated,
         "prompt_tokens": total_prompt,
+        "combined_input_tokens": total_combined_input,
         "output_tokens": total_output,
         "reasoning_tokens": total_reasoning,
         "gemini_output_tokens": total_gemini_output,
         "total_tokens": total_tokens,
+        "combined_total_tokens": total_combined_tokens,
         "embedding_calls": total_embedding_calls,
         "llm_calls": total_llm_calls,
         "total_api_calls": total_api_calls,
@@ -354,11 +388,14 @@ def fetch_analytics_snapshot(
             "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
             "latency_ms": r["latency_ms"],
+            "embedding_tokens": r["embedding_tokens"],
             "prompt_tokens": r["prompt_tokens"],
+            "combined_input_tokens": r["combined_input_tokens"],
             "output_tokens": r["output_tokens"],
             "reasoning_tokens": r["reasoning_tokens"],
             "gemini_output_tokens": r["gemini_output_tokens"],
             "total_tokens": r["total_tokens"],
+            "combined_total_tokens": r["combined_total_tokens"],
             "embedding_calls": r["embedding_calls"],
             "llm_calls": r["llm_calls"],
             "cache_status": r["cache_status"],

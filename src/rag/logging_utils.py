@@ -36,6 +36,7 @@ _SAFE_TOKEN_TELEMETRY_KEYS = {
     "used_tokens",
     "limit_tokens",
     "embedding_calls",
+    "embedding_tokens",
     "llm_calls",
     "embedding_chars",
 }
