@@ -72,6 +72,7 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     fake_runs = [
         SimpleNamespace(
             id="run-1111",
+            url="https://smith.langchain.com/o/org/projects/p/proj/r/run-1111",
             start_time=t0,
             end_time=t0 + timedelta(milliseconds=500),
             error=None,
@@ -82,6 +83,7 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
                     "token_usage": {"prompt_tokens": 700, "output_tokens": 50, "total_tokens": 750},
                     "flags": [],
                     "cache_status": "miss",
+                    "user_hash": "user-hash-01",
                 }
             },
             outputs={},
@@ -92,6 +94,9 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     ]
 
     class FakeClient:
+        def read_project(self, **kwargs: object):
+            return SimpleNamespace(url="https://smith.langchain.com/o/org/projects/p/proj")
+
         def list_runs(self, **kwargs: object):
             return iter(fake_runs)
 
@@ -105,8 +110,11 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     )
     payload = fetch_analytics_snapshot(settings=settings, hours=24, bypass_cache=True)
     assert payload["langsmith_connected"] is True
+    assert payload["langsmith_project_url"] == "https://smith.langchain.com/o/org/projects/p/proj"
     assert payload["live_summary"]["total_runs"] == 1
     assert payload["live_summary"]["total_tokens"] == 750
+    assert payload["latency_distribution"]["ms_500_2000"] == 1
+    assert payload["user_breakdown"][0]["user_hash"] == "user-hash-01"
     assert "v1-baseline" in payload["experiments"]
 
     app = create_app(settings)

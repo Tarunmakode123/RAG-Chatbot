@@ -7,22 +7,28 @@ import {
   ArrowLeft,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   DatabaseZap,
+  ExternalLink,
   Gauge,
   Moon,
   RefreshCw,
   ShieldCheck,
   Sun,
   ThumbsUp,
+  Users,
 } from "lucide-react";
 import { ChatWidget } from "@/components/ChatWidget";
 import { useTheme } from "@/hooks/useTheme";
 
 interface SummaryMetrics {
   total_runs: number;
+  latency_min_ms?: number;
   latency_p50_ms: number;
   latency_p95_ms: number;
+  latency_max_ms?: number;
   avg_latency_ms: number;
   prompt_tokens: number;
   output_tokens: number;
@@ -42,12 +48,19 @@ interface SummaryMetrics {
   avg_answer_relevancy: number | null;
 }
 
+interface UserBreakdownRow extends SummaryMetrics {
+  user_hash: string;
+}
+
 interface RecentRun {
   run_id: string;
+  run_url?: string;
+  user_hash?: string;
   timestamp: string;
   latency_ms: number;
   total_tokens: number;
   cache_status: string;
+  model_used?: string;
   flags: string[];
   tags: string[];
   error: boolean;
@@ -68,11 +81,19 @@ interface BenchmarkRecord {
 interface AnalyticsPayload {
   synced_at: string;
   project: string;
+  langsmith_project_url?: string;
   hours: number;
   langsmith_connected: boolean;
   langsmith_error: string | null;
   pricing_per_1m_usd: { input: number; output: number };
   live_summary: SummaryMetrics;
+  latency_distribution?: {
+    under_500ms: number;
+    ms_500_2000: number;
+    ms_2000_5000: number;
+    over_5000ms: number;
+  };
+  user_breakdown?: UserBreakdownRow[];
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
   benchmarks: {
@@ -80,6 +101,8 @@ interface AnalyticsPayload {
     advanced: BenchmarkRecord | null;
   };
 }
+
+type DrilldownTab = "latency" | "tokens" | "cache" | "safety" | null;
 
 function pctDelta(before: number, after: number): string {
   if (!before) return "—";
@@ -101,6 +124,7 @@ export default function AnalyticsPage() {
   const [data, setData] = useState<AnalyticsPayload | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const [activePanel, setActivePanel] = useState<DrilldownTab>("latency");
 
   const fetchMetrics = useCallback(
     async (forceRefresh = false) => {
@@ -150,6 +174,14 @@ export default function AnalyticsPage() {
   const beforeCost = savedBaseline?.est_cost_per_1k_usd ?? expBaseline?.cost_per_1k_queries_usd;
   const afterCost = savedAdvanced?.est_cost_per_1k_usd ?? expAdvanced?.cost_per_1k_queries_usd;
 
+  const langsmithUrl = data?.langsmith_project_url || "https://smith.langchain.com";
+  const dist = data?.latency_distribution;
+  const totalRuns = Math.max(1, summary?.total_runs || 0);
+
+  function togglePanel(tab: Exclude<DrilldownTab, null>) {
+    setActivePanel((prev) => (prev === tab ? null : tab));
+  }
+
   return (
     <div className="flex min-h-screen flex-col">
       {/* Header */}
@@ -177,6 +209,16 @@ export default function AnalyticsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={langsmithUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-teal-300"
+            >
+              <span>Verify in LangSmith</span>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+
             <select
               value={hours}
               onChange={(e) => setHours(Number(e.target.value))}
@@ -240,9 +282,22 @@ export default function AnalyticsPage() {
               <span className="text-rose-600 dark:text-rose-400">({data.langsmith_error})</span>
             )}
           </div>
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            {data?.synced_at ? `Last synced: ${new Date(data.synced_at).toLocaleTimeString()}` : "Loading..."}
-          </span>
+          <div className="flex items-center gap-4">
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              {data?.synced_at
+                ? `Last synced: ${new Date(data.synced_at).toLocaleTimeString()}`
+                : "Loading..."}
+            </span>
+            <a
+              href={langsmithUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline dark:text-teal-400"
+            >
+              <span>Open LangSmith Project</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
         </div>
 
         {errorMsg && (
@@ -251,9 +306,17 @@ export default function AnalyticsPage() {
           </div>
         )}
 
-        {/* Headline KPI Cards */}
+        {/* Clickable KPI Cards */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => togglePanel("tokens")}
+            className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
+              activePanel === "tokens"
+                ? "border-teal-500 ring-2 ring-teal-500/20"
+                : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
               <span>Tokens &amp; Est. Cost</span>
               <Coins className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -262,13 +325,30 @@ export default function AnalyticsPage() {
               {summary ? `${summary.avg_tokens_per_query}` : "—"}{" "}
               <span className="text-xs font-normal text-slate-500">tok/query</span>
             </div>
-            <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              Total: {summary?.total_tokens.toLocaleString() ?? 0} · $
-              {summary?.cost_per_1k_queries_usd.toFixed(3) ?? "0.000"} / 1k queries
-            </p>
-          </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                ${summary?.cost_per_1k_queries_usd.toFixed(3) ?? "0.000"} / 1k
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
+                Inspect
+                {activePanel === "tokens" ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </span>
+            </div>
+          </button>
 
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => togglePanel("latency")}
+            className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
+              activePanel === "latency"
+                ? "border-teal-500 ring-2 ring-teal-500/20"
+                : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
               <span>Latency (p50 / p95)</span>
               <Gauge className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -279,13 +359,31 @@ export default function AnalyticsPage() {
                 / {summary ? `${Math.round(summary.latency_p95_ms)} ms` : "—"}
               </span>
             </div>
-            <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              Avg: {summary ? `${Math.round(summary.avg_latency_ms)} ms` : "—"} · Runs:{" "}
-              {summary?.total_runs ?? 0}
-            </p>
-          </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Avg: {summary ? `${Math.round(summary.avg_latency_ms)} ms` : "—"} · Runs:{" "}
+                {summary?.total_runs ?? 0}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
+                Inspect
+                {activePanel === "latency" ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </span>
+            </div>
+          </button>
 
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => togglePanel("cache")}
+            className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
+              activePanel === "cache"
+                ? "border-teal-500 ring-2 ring-teal-500/20"
+                : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
               <span>Cache &amp; Quota Savings</span>
               <DatabaseZap className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -293,12 +391,30 @@ export default function AnalyticsPage() {
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
               {fmtPct(summary?.cache_hit_rate)}
             </div>
-            <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              Cache hits: {summary?.cache_hits ?? 0} · Quota blocks: {summary?.quota_blocked_count ?? 0}
-            </p>
-          </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Hits: {summary?.cache_hits ?? 0} · Blocks: {summary?.quota_blocked_count ?? 0}
+              </span>
+              <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
+                Inspect
+                {activePanel === "cache" ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </span>
+            </div>
+          </button>
 
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => togglePanel("safety")}
+            className={`rounded-2xl border bg-white p-5 text-left shadow-sm transition dark:bg-slate-900 ${
+              activePanel === "safety"
+                ? "border-teal-500 ring-2 ring-teal-500/20"
+                : "border-slate-200/90 hover:border-teal-400 dark:border-slate-800"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
               <span>Safety &amp; Quality</span>
               <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
@@ -309,21 +425,243 @@ export default function AnalyticsPage() {
                 <ThumbsUp className="h-3 w-3" /> ({summary?.thumbs_count ?? 0})
               </span>
             </div>
-            <p className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              Guardrail blocks: {fmtPct(summary?.guardrail_block_rate)} · Faithfulness:{" "}
-              {summary?.avg_faithfulness !== null && summary?.avg_faithfulness !== undefined
-                ? summary.avg_faithfulness.toFixed(2)
-                : "—"}
-            </p>
-          </div>
+            <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Blocks: {fmtPct(summary?.guardrail_block_rate)}</span>
+              <span className="inline-flex items-center gap-0.5 text-teal-700 dark:text-teal-400">
+                Inspect
+                {activePanel === "safety" ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </span>
+            </div>
+          </button>
         </section>
+
+        {/* Admin Drill-Down Panel */}
+        {activePanel === "latency" && (
+          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Admin Latency Monitor (All Users &amp; Percentiles)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Calculated from real LangSmith trace durations (<code className="font-mono">end_time - start_time</code>).
+                </p>
+              </div>
+              <a
+                href={langsmithUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+              >
+                <span>Verify Latency in LangSmith</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+
+            {/* Min / p50 / Avg / p95 / Max */}
+            <div className="mt-4 grid gap-3 sm:grid-cols-5">
+              {[
+                { label: "Fastest (Min)", val: summary?.latency_min_ms },
+                { label: "Median (p50)", val: summary?.latency_p50_ms },
+                { label: "Mean (Avg)", val: summary?.avg_latency_ms },
+                { label: "Tail (p95)", val: summary?.latency_p95_ms },
+                { label: "Slowest (Max)", val: summary?.latency_max_ms },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50"
+                >
+                  <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {stat.label}
+                  </span>
+                  <span className="mt-1 block font-mono text-lg font-bold text-slate-900 dark:text-white">
+                    {stat.val !== undefined ? `${Math.round(stat.val)} ms` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Latency Distribution */}
+            {dist && (
+              <div className="mt-5 grid gap-3 sm:grid-cols-4">
+                {[
+                  { label: "< 500 ms (Cache / Guardrail)", count: dist.under_500ms, color: "bg-emerald-500" },
+                  { label: "500–2000 ms (Fast RAG)", count: dist.ms_500_2000, color: "bg-teal-500" },
+                  { label: "2000–5000 ms (Standard)", count: dist.ms_2000_5000, color: "bg-amber-500" },
+                  { label: "> 5000 ms (Slow Tail)", count: dist.over_5000ms, color: "bg-rose-500" },
+                ].map((bucket) => {
+                  const pct = Math.round((bucket.count / totalRuns) * 100);
+                  return (
+                    <div
+                      key={bucket.label}
+                      className="rounded-xl border border-slate-200/80 p-3 text-xs dark:border-slate-800"
+                    >
+                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                        <span>{bucket.label}</span>
+                        <span className="font-mono font-bold">{bucket.count}</span>
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div className={`h-full ${bucket.color}`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Per-User Latency Breakdown */}
+            <div className="mt-6">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                <Users className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+                <span>Per-User Latency &amp; Token Breakdown (Anonymized IDs)</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
+                      <th className="py-2 pr-4">User Hash</th>
+                      <th className="py-2 pr-4">Requests</th>
+                      <th className="py-2 pr-4">p50</th>
+                      <th className="py-2 pr-4">p95</th>
+                      <th className="py-2 pr-4">Avg</th>
+                      <th className="py-2 pr-4">Tokens</th>
+                      <th className="py-2">Cache Hits</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {(!data?.user_breakdown || data.user_breakdown.length === 0) && (
+                      <tr>
+                        <td colSpan={7} className="py-4 text-center text-slate-500">
+                          No user sessions recorded in this window yet.
+                        </td>
+                      </tr>
+                    )}
+                    {data?.user_breakdown?.map((u) => (
+                      <tr key={u.user_hash}>
+                        <td className="py-2 pr-4 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                          {u.user_hash}
+                        </td>
+                        <td className="py-2 pr-4 font-mono">{u.total_runs}</td>
+                        <td className="py-2 pr-4 font-mono">{Math.round(u.latency_p50_ms)} ms</td>
+                        <td className="py-2 pr-4 font-mono">{Math.round(u.latency_p95_ms)} ms</td>
+                        <td className="py-2 pr-4 font-mono">{Math.round(u.avg_latency_ms)} ms</td>
+                        <td className="py-2 pr-4 font-mono">{u.total_tokens}</td>
+                        <td className="py-2 font-mono">{u.cache_hits}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activePanel === "tokens" && summary && (
+          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Token &amp; Cost Breakdown
+              </h2>
+              <a
+                href={langsmithUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400"
+              >
+                <span>Verify in LangSmith</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Prompt Tokens</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.prompt_tokens.toLocaleString()}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Output Tokens</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.output_tokens.toLocaleString()}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Total Tokens</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.total_tokens.toLocaleString()}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Est. Total Spend</span>
+                <p className="mt-1 font-mono text-lg font-bold">${summary.estimated_cost_usd.toFixed(5)}</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activePanel === "cache" && summary && (
+          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Cache &amp; Quota Governance Breakdown
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Tier-1 Exact Cache + Tier-2 Pinecone Semantic Cache hits skip Gemini generation (0 LLM tokens), while per-user daily quotas cap runaway spend.
+            </p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3 text-xs">
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Cache Hits</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.cache_hits}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Cache Hit Rate</span>
+                <p className="mt-1 font-mono text-lg font-bold">{fmtPct(summary.cache_hit_rate)}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Daily Quota Blocks</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.quota_blocked_count}</p>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {activePanel === "safety" && summary && (
+          <section className="rounded-2xl border border-teal-200/90 bg-white p-6 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Safety, Guardrails &amp; Online Evaluation
+            </h2>
+            <div className="mt-4 grid gap-3 sm:grid-cols-4 text-xs">
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Guardrail Blocks</span>
+                <p className="mt-1 font-mono text-lg font-bold">{summary.guardrail_block_count}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Error Rate</span>
+                <p className="mt-1 font-mono text-lg font-bold">{fmtPct(summary.error_rate)}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Online Faithfulness</span>
+                <p className="mt-1 font-mono text-lg font-bold">
+                  {summary.avg_faithfulness !== null ? summary.avg_faithfulness.toFixed(3) : "—"}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
+                <span className="text-slate-500">Answer Relevancy</span>
+                <p className="mt-1 font-mono text-lg font-bold">
+                  {summary.avg_answer_relevancy !== null
+                    ? summary.avg_answer_relevancy.toFixed(3)
+                    : "—"}
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Before vs After Benchmark Comparison */}
         <section className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Before vs. After Optimization Comparison (`v1-baseline` vs `v2-advanced`)
+                Before vs. After Optimization Comparison (
+                <code className="font-mono text-sm">v1-baseline</code> vs{" "}
+                <code className="font-mono text-sm">v2-advanced</code>)
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Compares controlled 41-item golden dataset runs (or LangSmith experiment tags).
@@ -380,30 +718,11 @@ export default function AnalyticsPage() {
               </div>
             </div>
           </div>
-
-          {savedBaseline?.deepeval && (
-            <div className="mt-4 grid gap-3 sm:grid-cols-4">
-              {Object.entries(savedBaseline.deepeval).map(([metric, bVal]) => {
-                const aVal = savedAdvanced?.deepeval?.[metric];
-                return (
-                  <div
-                    key={metric}
-                    className="rounded-xl border border-slate-200/70 px-3.5 py-2.5 text-xs dark:border-slate-800"
-                  >
-                    <span className="block font-mono text-[11px] text-slate-500">{metric}</span>
-                    <span className="mt-1 block font-mono font-semibold text-slate-800 dark:text-slate-200">
-                      {bVal.toFixed(3)} {aVal !== undefined ? `→ ${aVal.toFixed(3)}` : ""}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </section>
 
         {/* Live Recent Runs Table */}
         <section className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Activity className="h-4 w-4 text-teal-700 dark:text-teal-400" />
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
@@ -423,19 +742,20 @@ export default function AnalyticsPage() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
-                  <th className="py-2.5 pr-4">Run ID</th>
+                  <th className="py-2.5 pr-4">Trace</th>
+                  <th className="py-2.5 pr-4">User</th>
                   <th className="py-2.5 pr-4">Time</th>
                   <th className="py-2.5 pr-4">Latency</th>
                   <th className="py-2.5 pr-4">Tokens</th>
                   <th className="py-2.5 pr-4">Cache</th>
-                  <th className="py-2.5 pr-4">Flags / Tags</th>
+                  <th className="py-2.5 pr-4">Flags</th>
                   <th className="py-2.5">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                 {(!data?.recent_runs || data.recent_runs.length === 0) && (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-slate-500 dark:text-slate-400">
                       No traces found in this time window yet. Send a message in the chat widget
                       or run the baseline benchmark to see live updates here.
                     </td>
@@ -443,8 +763,25 @@ export default function AnalyticsPage() {
                 )}
                 {data?.recent_runs.map((run) => (
                   <tr key={run.run_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                      {run.run_id.slice(0, 8)}
+                    <td className="py-2.5 pr-4 font-mono text-[11px]">
+                      {run.run_url ? (
+                        <a
+                          href={run.run_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline dark:text-teal-400"
+                        >
+                          <span>{run.run_id.slice(0, 8)}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : (
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {run.run_id.slice(0, 8)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      {(run.user_hash || "anon").slice(0, 8)}
                     </td>
                     <td className="py-2.5 pr-4 text-slate-500 dark:text-slate-400">
                       {run.timestamp ? new Date(run.timestamp).toLocaleTimeString() : "—"}
@@ -476,9 +813,7 @@ export default function AnalyticsPage() {
                             {flag}
                           </span>
                         ))}
-                        {run.flags.length === 0 && (
-                          <span className="text-slate-400">clean</span>
-                        )}
+                        {run.flags.length === 0 && <span className="text-slate-400">clean</span>}
                       </div>
                     </td>
                     <td className="py-2.5">

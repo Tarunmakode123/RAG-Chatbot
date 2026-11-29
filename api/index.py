@@ -215,6 +215,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             retriever=application.state.retriever_override,
             genai_client=application.state.genai_client_override,
             semantic_cache=application.state.semantic_cache_override,
+            user_hash=pre_quota.user_hash,
         )
         used_tokens = int((chat_response.metadata.get("token_usage") or {}).get("total_tokens", 0))
         post_quota = mgr.consume(user_key, used_tokens)

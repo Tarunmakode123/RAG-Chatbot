@@ -108,6 +108,7 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
 
     return {
         "run_id": str(getattr(run, "id", "")),
+        "run_url": str(getattr(run, "url", "") or ""),
         "timestamp": start_time.isoformat() if start_time else "",
         "latency_ms": latency_ms,
         "prompt_tokens": prompt_tokens,
@@ -118,6 +119,8 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         "blocked_reason": blocked_reason,
         "quota_blocked": "quota_exceeded" in flags or blocked_reason == "quota_exceeded",
         "cache_status": cache_status,
+        "model_used": str(metadata.get("model_used") or ""),
+        "user_hash": str(metadata.get("user_hash") or "anonymous"),
         "flags": flags,
         "tags": tags,
         "thumbs_score": thumbs_score,
@@ -158,8 +161,10 @@ def summarize_normalized_runs(
 
     return {
         "total_runs": count,
+        "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
+        "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
         "prompt_tokens": total_prompt,
         "output_tokens": total_output,
@@ -212,11 +217,18 @@ def fetch_analytics_snapshot(
 
     client = get_langsmith_client(cfg)
     langsmith_connected = client is not None and bool(cfg.langsmith_api_key)
+    langsmith_project_url = ""
     records: list[dict[str, Any]] = []
     langsmith_error: str | None = None
 
     if client is not None:
         try:
+            try:
+                proj = client.read_project(project_name=cfg.langsmith_project)
+                langsmith_project_url = str(getattr(proj, "url", "") or "")
+            except Exception:  # noqa: BLE001
+                langsmith_project_url = ""
+
             start_time = datetime.now(UTC) - timedelta(hours=hours)
             runs = list(
                 client.list_runs(
@@ -236,6 +248,34 @@ def fetch_analytics_snapshot(
         output_cost_per_1m=cfg.gemini_output_cost_per_1m,
     )
 
+    lat_buckets = {"under_500ms": 0, "ms_500_2000": 0, "ms_2000_5000": 0, "over_5000ms": 0}
+    user_buckets: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        ms = rec["latency_ms"]
+        if ms < 500:
+            lat_buckets["under_500ms"] += 1
+        elif ms < 2000:
+            lat_buckets["ms_500_2000"] += 1
+        elif ms <= 5000:
+            lat_buckets["ms_2000_5000"] += 1
+        else:
+            lat_buckets["over_5000ms"] += 1
+        user_buckets.setdefault(rec["user_hash"], []).append(rec)
+
+    user_breakdown = [
+        {
+            "user_hash": u_hash,
+            **summarize_normalized_runs(
+                u_recs,
+                input_cost_per_1m=cfg.gemini_input_cost_per_1m,
+                output_cost_per_1m=cfg.gemini_output_cost_per_1m,
+            ),
+        }
+        for u_hash, u_recs in sorted(
+            user_buckets.items(), key=lambda kv: len(kv[1]), reverse=True
+        )
+    ]
+
     experiments: dict[str, dict[str, Any]] = {}
     exp_buckets: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
@@ -253,21 +293,25 @@ def fetch_analytics_snapshot(
     recent_runs = [
         {
             "run_id": r["run_id"],
+            "run_url": r["run_url"],
+            "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
             "latency_ms": r["latency_ms"],
             "total_tokens": r["total_tokens"],
             "cache_status": r["cache_status"],
+            "model_used": r["model_used"],
             "flags": r["flags"],
             "tags": r["tags"],
             "error": r["error"],
             "thumbs_score": r["thumbs_score"],
         }
-        for r in records[:20]
+        for r in records[:25]
     ]
 
     payload = {
         "synced_at": datetime.now(UTC).isoformat(),
         "project": cfg.langsmith_project,
+        "langsmith_project_url": langsmith_project_url,
         "hours": hours,
         "langsmith_connected": langsmith_connected,
         "langsmith_error": langsmith_error,
@@ -276,6 +320,8 @@ def fetch_analytics_snapshot(
             "output": cfg.gemini_output_cost_per_1m,
         },
         "live_summary": overall,
+        "latency_distribution": lat_buckets,
+        "user_breakdown": user_breakdown,
         "experiments": experiments,
         "recent_runs": recent_runs,
         "benchmarks": load_saved_benchmarks(),

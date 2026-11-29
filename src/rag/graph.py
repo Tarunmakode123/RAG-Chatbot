@@ -527,6 +527,7 @@ def run_pipeline(
     semantic_cache: TwoTierSemanticCache | None = None,
     enable_guardrails: bool = True,
     extra_tags: list[str] | None = None,
+    user_hash: str | None = None,
 ) -> ChatResponse:
     """Execute the stateless RAG pipeline end-to-end with LangSmith tracing and PII scrubbing."""
     cfg = settings or get_settings()
@@ -597,6 +598,7 @@ def run_pipeline(
                     "blocked_reason": result_state.get("blocked_reason"),
                     "cache_status": result_state.get("cache_status", "miss"),
                     "model_used": result_state.get("model_used", cfg.gemini_model),
+                    **({"user_hash": user_hash} if user_hash else {}),
                 }
             )
         return result_state
