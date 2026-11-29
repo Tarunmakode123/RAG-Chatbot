@@ -200,7 +200,15 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
         {children}
       </main>
 
-      <ChatWidget open={chatOpen} onOpenChange={setChatOpen} />
+      <ChatWidget
+        isOpen={chatOpen}
+        onOpenChange={setChatOpen}
+        queuedPrompt={null}
+        onConsumeQueuedPrompt={() => {}}
+        onResponseReceived={() => {
+          void fetchMetrics(true);
+        }}
+      />
     </div>
   );
 }
