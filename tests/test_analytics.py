@@ -125,6 +125,8 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     assert payload["langsmith_connected"] is True
     assert payload["langsmith_project_url"] == "https://smith.langchain.com/o/org/projects/p/proj"
     assert payload["live_summary"]["total_runs"] == 1
+    assert payload["live_summary"]["llm_runs"] == 1
+    assert payload["live_summary"]["avg_tokens_per_llm_run"] == 706.0
     assert payload["live_summary"]["embedding_tokens"] == 11
     assert payload["live_summary"]["prompt_tokens"] == 544
     assert payload["live_summary"]["combined_input_tokens"] == 555

@@ -281,11 +281,16 @@ def summarize_normalized_runs(
         output_cost_per_1m=output_cost_per_1m,
     )
     avg_tokens = round(total_tokens / count, 1) if count else 0.0
+    llm_run_count = sum(1 for r in records if r["total_tokens"] > 0)
+    avg_tokens_per_llm_run = (
+        round(total_combined_tokens / llm_run_count, 1) if llm_run_count else 0.0
+    )
     cost_per_1k = round((est_cost / count) * 1000.0, 4) if count else 0.0
     throughput_per_hour = round(count / max(1, hours), 2)
 
     return {
         "total_runs": count,
+        "llm_runs": llm_run_count,
         "throughput_per_hour": throughput_per_hour,
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
@@ -306,6 +311,7 @@ def summarize_normalized_runs(
         "total_api_calls": total_api_calls,
         "llm_retries": llm_retries,
         "avg_tokens_per_query": avg_tokens,
+        "avg_tokens_per_llm_run": avg_tokens_per_llm_run,
         "estimated_cost_usd": est_cost,
         "cost_per_1k_queries_usd": cost_per_1k,
         "error_count": errors,
