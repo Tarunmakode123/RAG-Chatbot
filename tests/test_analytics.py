@@ -80,7 +80,11 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
             feedback_stats={"user_thumbs": {"avg": 1.0}},
             extra={
                 "metadata": {
-                    "token_usage": {"prompt_tokens": 700, "output_tokens": 50, "total_tokens": 750},
+                    "token_usage": {
+                        "prompt_tokens": 544,
+                        "output_tokens": 61,
+                        "total_tokens": 695,
+                    },
                     "flags": [],
                     "cache_status": "miss",
                     "user_hash": "user-hash-01",
@@ -112,13 +116,44 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
     assert payload["langsmith_connected"] is True
     assert payload["langsmith_project_url"] == "https://smith.langchain.com/o/org/projects/p/proj"
     assert payload["live_summary"]["total_runs"] == 1
-    assert payload["live_summary"]["total_tokens"] == 750
+    assert payload["live_summary"]["prompt_tokens"] == 544
+    assert payload["live_summary"]["output_tokens"] == 61
+    assert payload["live_summary"]["reasoning_tokens"] == 90
+    assert payload["live_summary"]["gemini_output_tokens"] == 151
+    assert payload["live_summary"]["total_tokens"] == 695
+    assert payload["live_summary"]["embedding_calls"] == 1
+    assert payload["live_summary"]["llm_calls"] == 1
+    assert payload["live_summary"]["total_api_calls"] == 2
     assert payload["latency_distribution"]["ms_500_2000"] == 1
     assert payload["token_distribution"]["tok_601_1000"] == 1
     assert payload["user_breakdown"][0]["user_hash"] == "user-hash-01"
+    assert payload["user_breakdown"][0]["reasoning_tokens"] == 90
+    assert payload["user_breakdown"][0]["gemini_output_tokens"] == 151
     assert "v1-baseline" in payload["experiments"]
 
     app = create_app(settings)
     metrics_fn = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/metrics")
     api_res = metrics_fn(hours=24, refresh=True)
     assert api_res["live_summary"]["total_runs"] == 1
+    assert api_res["live_summary"]["reasoning_tokens"] == 90
+
+
+def test_extract_token_usage_separates_reasoning_tokens() -> None:
+    from src.rag.llm import _extract_token_usage
+
+    with_thoughts = SimpleNamespace(
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=544,
+            candidates_token_count=61,
+            thoughts_token_count=90,
+            total_token_count=695,
+        )
+    )
+    parsed = _extract_token_usage(with_thoughts)
+    assert parsed == {
+        "prompt_tokens": 544,
+        "output_tokens": 61,
+        "reasoning_tokens": 90,
+        "total_tokens": 695,
+        "llm_calls": 1,
+    }

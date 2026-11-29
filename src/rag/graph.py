@@ -239,6 +239,10 @@ def build_rag_graph(
             model=embed_model,
             client=genai_client,
         )
+        embed_usage = _merge_usage(
+            state.get("token_usage", {}),
+            {"embedding_calls": 1, "embedding_chars": len(retrieval_query)},
+        )
 
         # Tier-2 Pinecone Semantic Cache lookup for clean single-turn queries.
         if active_cache is not None and not history and not pii_found:
@@ -250,6 +254,8 @@ def build_rag_graph(
                     {
                         "cache_status": "semantic",
                         "cache_similarity": round(sem_hit.similarity, 4),
+                        "embedding_calls": 1,
+                        "embedding_chars": len(retrieval_query),
                     }
                 )
                 return {
@@ -258,6 +264,7 @@ def build_rag_graph(
                     "sources": sem_hit.sources,
                     "flags": flags,
                     "query_embedding": query_vec,
+                    "token_usage": embed_usage,
                 }
 
         contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
@@ -265,6 +272,8 @@ def build_rag_graph(
             {
                 "embed_model": embed_model,
                 "top_k": cfg.top_k,
+                "embedding_calls": 1,
+                "embedding_chars": len(retrieval_query),
                 "chunk_ids": [c.chunk_id for c in contexts],
                 "scores": [round(c.score, 4) for c in contexts],
             }
@@ -273,6 +282,7 @@ def build_rag_graph(
             "contexts": contexts,
             "query_embedding": query_vec,
             "cache_status": "miss",
+            "token_usage": embed_usage,
         }
 
     @traceable(

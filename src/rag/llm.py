@@ -40,14 +40,25 @@ class LLMResult(Generic[TModel]):
 
 
 def _extract_token_usage(response: object) -> dict[str, int]:
-    """Safely extract token counts from a google-genai response."""
+    """Safely extract separate prompt, visible output, reasoning, and total token counts."""
     usage = getattr(response, "usage_metadata", None)
     if usage is None:
         return {}
+    prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
+    output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+    total_tokens = int(getattr(usage, "total_token_count", 0) or 0)
+    explicit_thoughts = int(getattr(usage, "thoughts_token_count", 0) or 0)
+    reasoning_tokens = (
+        explicit_thoughts
+        if explicit_thoughts > 0
+        else max(0, total_tokens - (prompt_tokens + output_tokens))
+    )
     return {
-        "prompt_tokens": int(getattr(usage, "prompt_token_count", 0) or 0),
-        "output_tokens": int(getattr(usage, "candidates_token_count", 0) or 0),
-        "total_tokens": int(getattr(usage, "total_token_count", 0) or 0),
+        "prompt_tokens": prompt_tokens,
+        "output_tokens": output_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "total_tokens": total_tokens or (prompt_tokens + output_tokens + reasoning_tokens),
+        "llm_calls": 1,
     }
 
 

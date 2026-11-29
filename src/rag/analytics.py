@@ -37,12 +37,13 @@ def estimate_cost_usd(
     prompt_tokens: int,
     output_tokens: int,
     *,
+    reasoning_tokens: int = 0,
     input_cost_per_1m: float = 0.15,
     output_cost_per_1m: float = 0.60,
 ) -> float:
-    """Estimate USD cost from token counts and configured per-1M token pricing."""
+    """Estimate USD cost from prompt, visible output, and reasoning token counts."""
     cost = (prompt_tokens / 1_000_000.0) * input_cost_per_1m + (
-        output_tokens / 1_000_000.0
+        (output_tokens + reasoning_tokens) / 1_000_000.0
     ) * output_cost_per_1m
     return round(cost, 6)
 
@@ -70,6 +71,15 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         or getattr(run, "total_tokens", 0)
         or (prompt_tokens + output_tokens)
     )
+    explicit_reasoning = int(
+        usage.get("reasoning_tokens") or usage.get("thinking_tokens") or 0
+    )
+    reasoning_tokens = (
+        explicit_reasoning
+        if explicit_reasoning > 0
+        else max(0, total_tokens - (prompt_tokens + output_tokens))
+    )
+    gemini_output_tokens = output_tokens + reasoning_tokens
 
     latency_ms = 0.0
     start_time = getattr(run, "start_time", None)
@@ -85,6 +95,15 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         blocked_reason = outputs["metadata"].get("blocked_reason")
 
     cache_status = str(metadata.get("cache_status") or "miss")
+    if "embedding_calls" in usage or "embedding_calls" in metadata:
+        embedding_calls = int(usage.get("embedding_calls") or metadata.get("embedding_calls") or 0)
+    else:
+        embedding_calls = 1 if (total_tokens > 0 or cache_status == "semantic") else 0
+
+    if "llm_calls" in usage or "llm_calls" in metadata:
+        llm_calls = int(usage.get("llm_calls") or metadata.get("llm_calls") or 0)
+    else:
+        llm_calls = 1 if total_tokens > 0 else 0
     tags = list(getattr(run, "tags", None) or [])
     feedback_stats = getattr(run, "feedback_stats", None) or {}
 
@@ -113,7 +132,12 @@ def _extract_run_fields(run: Any) -> dict[str, Any]:
         "latency_ms": latency_ms,
         "prompt_tokens": prompt_tokens,
         "output_tokens": output_tokens,
+        "reasoning_tokens": reasoning_tokens,
+        "gemini_output_tokens": gemini_output_tokens,
         "total_tokens": total_tokens,
+        "embedding_calls": embedding_calls,
+        "llm_calls": llm_calls,
+        "total_api_calls": embedding_calls + llm_calls,
         "error": bool(getattr(run, "error", None)),
         "blocked": blocked_reason is not None and blocked_reason not in {"greeting", "courtesy"},
         "blocked_reason": blocked_reason,
@@ -141,6 +165,21 @@ def summarize_normalized_runs(
     total_prompt = sum(r["prompt_tokens"] for r in records)
     total_output = sum(r["output_tokens"] for r in records)
     total_tokens = sum(r["total_tokens"] for r in records)
+    total_reasoning = sum(
+        r.get(
+            "reasoning_tokens",
+            max(0, r["total_tokens"] - (r["prompt_tokens"] + r["output_tokens"])),
+        )
+        for r in records
+    )
+    total_gemini_output = total_output + total_reasoning
+    total_embedding_calls = sum(
+        r.get("embedding_calls", 1 if r["total_tokens"] > 0 else 0) for r in records
+    )
+    total_llm_calls = sum(
+        r.get("llm_calls", 1 if r["total_tokens"] > 0 else 0) for r in records
+    )
+    total_api_calls = total_embedding_calls + total_llm_calls
     errors = sum(1 for r in records if r["error"])
     blocked = sum(1 for r in records if r["blocked"])
     quota_blocked = sum(1 for r in records if r["quota_blocked"])
@@ -153,6 +192,7 @@ def summarize_normalized_runs(
     est_cost = estimate_cost_usd(
         total_prompt,
         total_output,
+        reasoning_tokens=total_reasoning,
         input_cost_per_1m=input_cost_per_1m,
         output_cost_per_1m=output_cost_per_1m,
     )
@@ -168,7 +208,12 @@ def summarize_normalized_runs(
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
         "prompt_tokens": total_prompt,
         "output_tokens": total_output,
+        "reasoning_tokens": total_reasoning,
+        "gemini_output_tokens": total_gemini_output,
         "total_tokens": total_tokens,
+        "embedding_calls": total_embedding_calls,
+        "llm_calls": total_llm_calls,
+        "total_api_calls": total_api_calls,
         "avg_tokens_per_query": avg_tokens,
         "estimated_cost_usd": est_cost,
         "cost_per_1k_queries_usd": cost_per_1k,
@@ -309,7 +354,13 @@ def fetch_analytics_snapshot(
             "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
             "latency_ms": r["latency_ms"],
+            "prompt_tokens": r["prompt_tokens"],
+            "output_tokens": r["output_tokens"],
+            "reasoning_tokens": r["reasoning_tokens"],
+            "gemini_output_tokens": r["gemini_output_tokens"],
             "total_tokens": r["total_tokens"],
+            "embedding_calls": r["embedding_calls"],
+            "llm_calls": r["llm_calls"],
             "cache_status": r["cache_status"],
             "model_used": r["model_used"],
             "flags": r["flags"],

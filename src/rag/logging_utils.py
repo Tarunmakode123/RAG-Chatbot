@@ -27,11 +27,17 @@ _SAFE_TOKEN_TELEMETRY_KEYS = {
     "token_usage",
     "prompt_tokens",
     "output_tokens",
+    "reasoning_tokens",
+    "thinking_tokens",
+    "gemini_output_tokens",
     "completion_tokens",
     "total_tokens",
     "remaining_tokens",
     "used_tokens",
     "limit_tokens",
+    "embedding_calls",
+    "llm_calls",
+    "embedding_chars",
 }
 
 
