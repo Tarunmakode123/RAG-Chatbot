@@ -197,6 +197,7 @@ export interface BudgetStatus {
   monthly_utilization: number | null;
   warning: boolean;
   projection_basis_days: number;
+  period_comparison: { current_period_cost_usd: number; previous_period_cost_usd: number; change_percent: number | null; current_days: number; previous_days: number };
 }
 
 export interface BenchmarkRecord {
