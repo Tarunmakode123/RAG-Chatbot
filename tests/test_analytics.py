@@ -975,3 +975,33 @@ def test_incomplete_generator_attempt_makes_combined_total_unavailable() -> None
     assert summary["total_rag_tokens"] is None
     assert summary["avg_total_rag_tokens_per_query"] is None
     assert summary["avg_generator_tokens_per_query"] is None
+
+
+
+def test_free_tier_zero_cost_is_complete_without_reasoning_metadata() -> None:
+    result = calculate_api_call_cost(
+        model_name="gemini-2.5-flash",
+        api_call_type="generator",
+        prompt_tokens=519,
+        visible_output_tokens=109,
+        reasoning_tokens=None,
+        pricing_tier="free",
+    )
+    # Missing thoughtsTokenCount cannot change the actual free-tier provider charge.
+    assert result["cost_status"] == "complete"
+    assert result["total_cost_usd"] == 0.0
+    # Keep the paid-tier counterfactual visible, but do not call it verified billing.
+    assert result["paid_tier_estimated_cost_usd"] is not None
+
+
+def test_paid_tier_cost_stays_partial_when_reasoning_metadata_is_missing() -> None:
+    result = calculate_api_call_cost(
+        model_name="gemini-2.5-flash",
+        api_call_type="generator",
+        prompt_tokens=519,
+        visible_output_tokens=109,
+        reasoning_tokens=None,
+        pricing_tier="standard",
+    )
+    assert result["cost_status"] == "partial_missing_reasoning"
+    assert result["total_cost_usd"] is not None
