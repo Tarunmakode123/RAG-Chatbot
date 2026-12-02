@@ -80,6 +80,8 @@ class Settings(BaseSettings):
         default=None, alias="GEMINI_CACHED_INPUT_COST_PER_1M"
     )
     gemini_embed_cost_per_1m: float | None = Field(default=None, alias="GEMINI_EMBED_COST_PER_1M")
+    daily_cost_budget_usd: float | None = Field(default=None, alias="DAILY_COST_BUDGET_USD", gt=0)
+    monthly_cost_budget_usd: float | None = Field(default=None, alias="MONTHLY_COST_BUDGET_USD", gt=0)
 
     @field_validator("gemini_pricing_tier", mode="before")
     @classmethod
