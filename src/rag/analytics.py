@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import math
 import time
@@ -1747,8 +1748,19 @@ def fetch_analytics_snapshot(
         sum(d["estimated_cost_usd"] for d in observed_cost_days) / len(observed_cost_days)
         if observed_cost_days else None
     )
-    days_in_month = (datetime.now(UTC).replace(day=28) + timedelta(days=4)).day
+    days_in_month = calendar.monthrange(datetime.now(UTC).year, datetime.now(UTC).month)[1]
     month_projection = round((avg_daily_cost or 0.0) * days_in_month, 8) if avg_daily_cost is not None else None
+    split_day = (datetime.now(UTC).date() - timedelta(days=max(1, hours // 48))).isoformat()
+    current_period_days = [d for d in observed_cost_days if d["date"] >= split_day]
+    previous_period_days = [d for d in observed_cost_days if d["date"] < split_day]
+    current_period_cost = sum(d["estimated_cost_usd"] for d in current_period_days)
+    previous_period_cost = sum(d["estimated_cost_usd"] for d in previous_period_days)
+    period_comparison = {
+        "current_period_cost_usd": round(current_period_cost, 8),
+        "previous_period_cost_usd": round(previous_period_cost, 8),
+        "change_percent": round((current_period_cost - previous_period_cost) / previous_period_cost * 100, 2) if previous_period_cost > 0 else None,
+        "current_days": len(current_period_days), "previous_days": len(previous_period_days),
+    }
     daily_budget = cfg.daily_cost_budget_usd
     monthly_budget = cfg.monthly_cost_budget_usd
     daily_spend = today_usage["estimated_cost_usd"] if today_usage and today_usage["cost_complete"] else None
@@ -1760,6 +1772,7 @@ def fetch_analytics_snapshot(
         "monthly_utilization": round(month_projection / monthly_budget, 4) if month_projection is not None and monthly_budget and monthly_budget > 0 else None,
         "warning": bool((daily_spend is not None and daily_budget and daily_spend >= daily_budget * 0.8) or (month_projection is not None and monthly_budget and month_projection >= monthly_budget * 0.8)),
         "projection_basis_days": len(observed_cost_days),
+        "period_comparison": period_comparison,
     }
 
     recent_runs = [
