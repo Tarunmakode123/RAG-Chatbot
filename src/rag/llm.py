@@ -223,19 +223,23 @@ def generate_structured(
             http_options=types.HttpOptions(api_version="v1beta"),
         )
 
-    config = types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        temperature=temperature,
-        max_output_tokens=max_output_tokens,
-        response_mime_type="application/json",
-        response_schema=schema,
-    )
-
     last_error: Exception | None = None
     attempt_records: list[dict[str, Any]] = []
     for attempt in range(2):
         response: object | None = None
         try:
+            # If the first JSON response was truncated or invalid, give the retry
+            # more room instead of repeating the same output-token ceiling.
+            attempt_max_output_tokens = (
+                max_output_tokens if attempt == 0 else min(max_output_tokens * 2, 2048)
+            )
+            config = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_output_tokens=attempt_max_output_tokens,
+                response_mime_type="application/json",
+                response_schema=schema,
+            )
             response = client.models.generate_content(
                 model=model,
                 contents=prompt,
