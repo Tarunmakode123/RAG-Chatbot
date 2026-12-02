@@ -1695,7 +1695,7 @@ def fetch_analytics_snapshot(
             default_embed_model=cfg.gemini_embed_model or "gemini-embedding-001",
         )
 
-    # Daily aggregates from deduplicated request records (not provider attempts).
+    # Daily aggregates from deduplicated user requests (not individual provider attempts).
     daily_usage_map: dict[str, dict[str, Any]] = {}
     for rec in records:
         raw_ts = str(rec.get("timestamp") or "")
@@ -1705,10 +1705,15 @@ def fetch_analytics_snapshot(
             day = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).date().isoformat()
         except ValueError:
             continue
+        emb_calls = int(rec.get("embedding_calls") or 0)
+        gen_calls = int(rec.get("llm_calls") or 0)
+        emb_cost_info = rec.get("emb_cost_info") or {}
+        gen_cost_info = rec.get("gen_cost_info") or {}
         bucket = daily_usage_map.setdefault(day, {
             "date": day, "input_tokens": 0, "output_tokens": 0,
             "embedding_tokens": 0, "generator_tokens": 0,
             "total_rag_tokens": 0, "estimated_cost_usd": 0.0,
+            "embedding_cost_usd": 0.0, "generator_cost_usd": 0.0,
             "cost_complete": True, "requests": 0,
         })
         bucket["requests"] += 1
@@ -1716,19 +1721,46 @@ def fetch_analytics_snapshot(
         bucket["output_tokens"] += int(rec.get("output_tokens") or 0)
         emb = rec.get("embedding_tokens")
         gen = rec.get("total_tokens")
-        if emb is None or (int(rec.get("llm_calls") or 0) > 0 and gen is None):
+        if emb is None and emb_calls > 0:
             bucket["cost_complete"] = False
         else:
             bucket["embedding_tokens"] += int(emb or 0)
+        if gen is None and gen_calls > 0:
+            bucket["cost_complete"] = False
+        else:
             bucket["generator_tokens"] += int(gen or 0)
+        if (emb is not None or emb_calls == 0) and (gen is not None or gen_calls == 0):
             bucket["total_rag_tokens"] += int(emb or 0) + int(gen or 0)
-        emb_cost = (rec.get("emb_cost_info") or {}).get("total_cost_usd")
-        gen_cost = (rec.get("gen_cost_info") or {}).get("total_cost_usd")
+        emb_cost = emb_cost_info.get("total_cost_usd", 0.0 if emb_calls == 0 else None)
+        gen_cost = gen_cost_info.get("total_cost_usd", 0.0 if gen_calls == 0 else None)
         if emb_cost is None or gen_cost is None:
             bucket["cost_complete"] = False
         else:
+            bucket["embedding_cost_usd"] = round(bucket["embedding_cost_usd"] + float(emb_cost), 8)
+            bucket["generator_cost_usd"] = round(bucket["generator_cost_usd"] + float(gen_cost), 8)
             bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"] + float(emb_cost) + float(gen_cost), 8)
     daily_usage = [daily_usage_map[k] for k in sorted(daily_usage_map)]
+    today = datetime.now(UTC).date().isoformat()
+    today_usage = next((d for d in daily_usage if d["date"] == today), None)
+    observed_cost_days = [d for d in daily_usage if d["cost_complete"]]
+    avg_daily_cost = (
+        sum(d["estimated_cost_usd"] for d in observed_cost_days) / len(observed_cost_days)
+        if observed_cost_days else None
+    )
+    days_in_month = (datetime.now(UTC).replace(day=28) + timedelta(days=4)).day
+    month_projection = round((avg_daily_cost or 0.0) * days_in_month, 8) if avg_daily_cost is not None else None
+    daily_budget = cfg.daily_cost_budget_usd
+    monthly_budget = cfg.monthly_cost_budget_usd
+    daily_spend = today_usage["estimated_cost_usd"] if today_usage and today_usage["cost_complete"] else None
+    budget_status = {
+        "daily_limit_usd": daily_budget, "monthly_limit_usd": monthly_budget,
+        "today_spend_usd": daily_spend, "today_cost_complete": bool(today_usage and today_usage["cost_complete"]),
+        "daily_utilization": round(daily_spend / daily_budget, 4) if daily_spend is not None and daily_budget and daily_budget > 0 else None,
+        "projected_monthly_usd": month_projection,
+        "monthly_utilization": round(month_projection / monthly_budget, 4) if month_projection is not None and monthly_budget and monthly_budget > 0 else None,
+        "warning": bool((daily_spend is not None and daily_budget and daily_spend >= daily_budget * 0.8) or (month_projection is not None and monthly_budget and month_projection >= monthly_budget * 0.8)),
+        "projection_basis_days": len(observed_cost_days),
+    }
 
     recent_runs = [
         {
@@ -1740,8 +1772,8 @@ def fetch_analytics_snapshot(
                 if (r.get("emb_cost_info") or {}).get("total_cost_usd") is not None
                 and (r.get("gen_cost_info") or {}).get("total_cost_usd") is not None else None
             ),
-            "cost_status": (r.get("gen_cost_info") or {}).get("cost_status") or (r.get("emb_cost_info") or {}).get("cost_status") or "unavailable",
-            "pricing_tier": active_tier,
+            "cost_status": "complete" if (r.get("gen_cost_info") or {}).get("cost_status", "complete") == "complete" and (r.get("emb_cost_info") or {}).get("cost_status", "complete") == "complete" else "incomplete",
+            "pricing_tier": (r.get("gen_cost_info") or {}).get("pricing_tier") or (r.get("emb_cost_info") or {}).get("pricing_tier") or active_tier,
             "conversation_id": r["conversation_id"],
             "run_url": r["run_url"],
             "user_hash": r["user_hash"],
@@ -1898,6 +1930,7 @@ def fetch_analytics_snapshot(
         "model_breakdown": model_breakdown,
         "user_breakdown": user_breakdown,
         "daily_usage": daily_usage,
+        "budget": budget_status,
         "experiments": experiments,
         "recent_runs": recent_runs,
         "benchmarks": load_saved_benchmarks(),
