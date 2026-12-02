@@ -73,7 +73,7 @@ export interface SummaryMetrics {
   total_api_calls?: number;
   llm_retries?: number;
   avg_tokens_per_query: number;
-  avg_generator_tokens_per_query?: number;
+  avg_generator_tokens_per_query?: number | null;
   avg_total_rag_tokens_per_query?: number | null;
   avg_tokens_per_llm_run?: number | null;
   reconciliation?: ReconciliationSummary;
