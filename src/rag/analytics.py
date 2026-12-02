@@ -1764,13 +1764,23 @@ def fetch_analytics_snapshot(
     daily_budget = cfg.daily_cost_budget_usd
     monthly_budget = cfg.monthly_cost_budget_usd
     daily_spend = today_usage["estimated_cost_usd"] if today_usage and today_usage["cost_complete"] else None
+    current_month = datetime.now(UTC).date().strftime("%Y-%m")
+    month_to_date_days = [d for d in daily_usage if d["date"].startswith(current_month)]
+    month_to_date_complete = bool(month_to_date_days) and all(d["cost_complete"] for d in month_to_date_days)
+    month_to_date_spend = (
+        round(sum(d["estimated_cost_usd"] for d in month_to_date_days), 8)
+        if month_to_date_complete else None
+    )
     budget_status = {
         "daily_limit_usd": daily_budget, "monthly_limit_usd": monthly_budget,
         "today_spend_usd": daily_spend, "today_cost_complete": bool(today_usage and today_usage["cost_complete"]),
         "daily_utilization": round(daily_spend / daily_budget, 4) if daily_spend is not None and daily_budget and daily_budget > 0 else None,
+        "month_to_date_spend_usd": month_to_date_spend,
+        "month_to_date_cost_complete": month_to_date_complete,
+        "month_to_date_utilization": round(month_to_date_spend / monthly_budget, 4) if month_to_date_spend is not None and monthly_budget and monthly_budget > 0 else None,
         "projected_monthly_usd": month_projection,
         "monthly_utilization": round(month_projection / monthly_budget, 4) if month_projection is not None and monthly_budget and monthly_budget > 0 else None,
-        "warning": bool((daily_spend is not None and daily_budget and daily_spend >= daily_budget * 0.8) or (month_projection is not None and monthly_budget and month_projection >= monthly_budget * 0.8)),
+        "warning": bool((daily_spend is not None and daily_budget and daily_spend >= daily_budget * 0.8) or (month_to_date_spend is not None and monthly_budget and month_to_date_spend >= monthly_budget * 0.8) or (month_projection is not None and monthly_budget and month_projection >= monthly_budget * 0.8)),
         "projection_basis_days": len(observed_cost_days),
         "period_comparison": period_comparison,
     }
