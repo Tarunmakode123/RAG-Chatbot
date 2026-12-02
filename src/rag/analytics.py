@@ -1080,12 +1080,20 @@ def summarize_normalized_runs(
     # C. Combined RAG usage (only sum when BOTH components are completely available!)
     total_rag_tokens: int | None = (
         (total_embedding_tokens + total_generator_tokens)
-        if (total_embedding_tokens is not None and embedding_metadata_complete)
+        if (
+            total_embedding_tokens is not None
+            and embedding_metadata_complete
+            and generator_metadata_complete
+        )
         else None
     )
     combined_input_tokens: int | None = (
         (total_embedding_tokens + total_prompt)
-        if (total_embedding_tokens is not None and embedding_metadata_complete)
+        if (
+            total_embedding_tokens is not None
+            and embedding_metadata_complete
+            and gen_calls_with_missing_usage == 0
+        )
         else None
     )
 
@@ -1095,8 +1103,10 @@ def summarize_normalized_runs(
         if (distinct_queries > 0 and total_embedding_tokens is not None)
         else None
     )
-    avg_generator_tokens_per_query: float = (
-        round(total_generator_tokens / distinct_queries, 2) if distinct_queries > 0 else 0.0
+    avg_generator_tokens_per_query: float | None = (
+        round(total_generator_tokens / distinct_queries, 2)
+        if (distinct_queries > 0 and generator_metadata_complete)
+        else None
     )
     avg_total_rag_tokens_per_query: float | None = (
         round(total_rag_tokens / distinct_queries, 2)
