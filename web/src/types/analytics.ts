@@ -158,7 +158,7 @@ export interface RecentRun {
   output_tokens?: number | null;
   reasoning_tokens?: number | null;
   gemini_output_tokens?: number | null;
-  total_tokens: number;
+  total_tokens: number | null;
   combined_total_tokens?: number | null;
   reconciliation_status?: string;
   embedding_calls?: number;
