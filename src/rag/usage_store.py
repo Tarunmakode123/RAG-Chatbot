@@ -62,7 +62,7 @@ def _db_row(record: dict[str, Any]) -> dict[str, Any]:
         "token_source": tokens.get("token_source"),
         "input_tokens_by_modality": tokens.get("prompt_tokens_details"),
         "output_tokens_by_modality": tokens.get("candidates_tokens_details"),
-        "raw_usage_metadata": raw,
+        "raw_usage_metadata": raw or record.get("embedding_raw_usage_metadata"),
         "locally_calculated_total_tokens": local_total,
         "reconciliation_diff": diff,
         "reconciliation_status": recon_status,
