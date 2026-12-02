@@ -1021,15 +1021,11 @@ def run_pipeline(
             final_state = _invoke_traced(pre_input)
     except Exception as exc:
         try:
-            setattr(
-                exc,
-                "_rag_telemetry",
-                {
-                    "request_id": telemetry.get("request_id", fallback_req_id),
-                    "token_usage": telemetry.get("token_usage", {}),
-                    "api_usage_records": telemetry.get("api_usage_records", []),
-                },
-            )
+            exc._rag_telemetry = {
+                "request_id": telemetry.get("request_id", fallback_req_id),
+                "token_usage": telemetry.get("token_usage", {}),
+                "api_usage_records": telemetry.get("api_usage_records", []),
+            }
         except Exception:  # noqa: BLE001
             pass
         raise
