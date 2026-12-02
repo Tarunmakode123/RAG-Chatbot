@@ -872,3 +872,106 @@ def test_scenario_a_through_g_telemetry_pricing_and_langsmith(monkeypatch) -> No
     assert sum_dg["total_generator_tokens"] == 640 + 560 + 703
     assert sum_dg["embedding_tokens"] == 28
     assert sum_dg["reconciliation"]["status"] == "matched"
+
+
+def test_persisted_provider_records_aggregate_into_one_request_with_missing_reasoning() -> None:
+    persisted = [
+        {
+            "request_id": "prod-req-1",
+            "conversation_id": "prod-conv-1",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "api_call_type": "generator",
+            "attempt_number": 1,
+            "request_status": "success",
+            "normalized_tokens": {
+                "prompt_tokens": 509,
+                "output_tokens": 48,
+                "reasoning_tokens": None,
+                "total_tokens": 557,
+            },
+            "raw_usage_metadata": {
+                "prompt_token_count": 509,
+                "candidates_token_count": 48,
+                "thoughts_token_count": None,
+                "total_token_count": 557,
+            },
+            "timestamp": "2026-12-02T15:48:03+00:00",
+            "user_id": "user-hash",
+        },
+        {
+            "request_id": "prod-req-1",
+            "conversation_id": "prod-conv-1",
+            "provider": "google",
+            "model": "gemini-embedding-001",
+            "api_call_type": "embedding",
+            "attempt_number": 1,
+            "request_status": "success",
+            "normalized_tokens": {
+                "embedding_tokens": 10,
+                "token_source": "gemini_count_tokens",
+            },
+            "timestamp": "2026-12-02T15:48:01+00:00",
+            "user_id": "user-hash",
+        },
+    ]
+
+    merged = merge_and_deduplicate_runs([], persisted)
+    assert len(merged) == 1
+    assert merged[0]["embedding_tokens"] == 10
+    assert merged[0]["total_tokens"] == 557
+    assert merged[0]["combined_total_tokens"] == 567
+    assert merged[0]["reasoning_tokens"] is None
+    assert merged[0]["reconciliation"]["status"] == "incomplete_metadata"
+
+    summary = summarize_normalized_runs(merged)
+    assert summary["total_user_queries"] == 1
+    assert summary["total_embedding_api_calls"] == 1
+    assert summary["total_generator_api_calls"] == 1
+    assert summary["embedding_tokens"] == 10
+    assert summary["total_generator_tokens"] == 557
+    assert summary["total_rag_tokens"] == 567
+    assert summary["avg_total_rag_tokens_per_query"] == 567.0
+    assert summary["reasoning_tokens"] is None
+    assert summary["reasoning_missing_count"] == 1
+    assert summary["reconciliation"]["status"] == "incomplete_metadata"
+
+
+def test_incomplete_generator_attempt_makes_combined_total_unavailable() -> None:
+    record = {
+        "request_id": "partial-req",
+        "embedding_calls": 1,
+        "embedding_tokens": 10,
+        "llm_calls": 2,
+        "prompt_tokens": 100,
+        "output_tokens": 20,
+        "reasoning_tokens": None,
+        "total_tokens": None,
+        "error": True,
+        "api_usage_records": [
+            {
+                "request_id": "partial-req",
+                "api_call_type": "generator",
+                "attempt_number": 1,
+                "normalized_tokens": {
+                    "prompt_tokens": 100, "output_tokens": 20,
+                    "reasoning_tokens": None, "total_tokens": 120,
+                },
+            },
+            {
+                "request_id": "partial-req",
+                "api_call_type": "generator",
+                "attempt_number": 2,
+                "request_status": "error",
+                "normalized_tokens": {
+                    "prompt_tokens": None, "output_tokens": None,
+                    "reasoning_tokens": None, "total_tokens": None,
+                },
+            },
+        ],
+    }
+    summary = summarize_normalized_runs([record])
+    assert summary["generator_metadata_complete"] is False
+    assert summary["total_rag_tokens"] is None
+    assert summary["avg_total_rag_tokens_per_query"] is None
+    assert summary["avg_generator_tokens_per_query"] is None
