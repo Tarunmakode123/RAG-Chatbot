@@ -569,6 +569,7 @@ def test_embed_query_with_usage_tracks_count_tokens() -> None:
 def _make_captured_ls_client(monkeypatch):
     """Create an offline LangSmith Client recording root & child runs created during run_pipeline."""
     from langsmith import Client
+
     from src.rag.logging_utils import sanitize_langsmith_payload
 
     runs_by_id: dict[str, dict[str, object]] = {}
@@ -623,6 +624,7 @@ def _make_captured_ls_client(monkeypatch):
 
 def _mock_retriever(score: float = 0.88):
     import httpx
+
     from src.rag.retriever import PineconeRetriever
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -670,6 +672,7 @@ def _ns_run_from_dict(raw: dict[str, object]) -> SimpleNamespace:
 def test_scenario_a_through_g_telemetry_pricing_and_langsmith(monkeypatch) -> None:
     import json
     import pytest
+
     from src.rag.cache import TwoTierSemanticCache
     from src.rag.graph import run_pipeline
     from src.rag.llm import LLMGenerationError
