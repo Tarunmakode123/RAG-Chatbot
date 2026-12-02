@@ -284,7 +284,7 @@ export default function AnalyticsOverviewPage() {
                 </tr>
               )}
               {data?.recent_runs.slice(0, 10).map((run) => {
-                const tok = run.combined_total_tokens ?? run.total_tokens;
+                const tok = run.combined_total_tokens ?? run.total_tokens ?? null;
                 return (
                   <tr key={run.run_id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
                     <td className="py-2.5 pr-4 font-mono text-[11px]">
@@ -308,7 +308,7 @@ export default function AnalyticsOverviewPage() {
                     <td className="py-2.5 pr-4 font-mono">{Math.round(run.latency_ms)} ms</td>
                     <td className="py-2.5 pr-4 font-mono">
                       <span className="font-semibold">{tok}</span>
-                      {tok > 0 && run.prompt_tokens !== undefined && (
+                      {tok !== null && tok > 0 && run.prompt_tokens !== undefined && (
                         <span className="ml-2 text-[11px] text-slate-400">
                           ({run.embedding_tokens ?? 0}ret + {run.prompt_tokens}p +{" "}
                           {run.output_tokens ?? 0}v + {run.reasoning_tokens ?? 0}r)
