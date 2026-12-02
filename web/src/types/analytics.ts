@@ -183,6 +183,20 @@ export interface DailyUsagePoint {
   estimated_cost_usd: number;
   cost_complete: boolean;
   requests: number;
+  embedding_cost_usd: number;
+  generator_cost_usd: number;
+}
+
+export interface BudgetStatus {
+  daily_limit_usd: number | null;
+  monthly_limit_usd: number | null;
+  today_spend_usd: number | null;
+  today_cost_complete: boolean;
+  daily_utilization: number | null;
+  projected_monthly_usd: number | null;
+  monthly_utilization: number | null;
+  warning: boolean;
+  projection_basis_days: number;
 }
 
 export interface BenchmarkRecord {
@@ -222,6 +236,7 @@ export interface AnalyticsPayload {
   model_breakdown?: ModelBreakdownRow[];
   user_breakdown?: UserBreakdownRow[];
   daily_usage?: DailyUsagePoint[];
+  budget?: BudgetStatus;
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
   benchmarks: {
