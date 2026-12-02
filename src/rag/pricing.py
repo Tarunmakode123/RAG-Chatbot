@@ -275,7 +275,12 @@ def _compute_single_tier_cost(
 
     return {
         "pricing_available": True,
-        "cost_status": "partial_missing_reasoning" if incomplete_reasoning else "complete",
+        "cost_status": (
+            "partial_missing_reasoning"
+            if incomplete_reasoning
+            and (resolved.input_price_per_1m > 0 or resolved.output_price_per_1m > 0)
+            else "complete"
+        ),
         "currency": resolved.currency,
         "pricing_tier": resolved.pricing_tier,
         "effective_date": resolved.effective_date,
