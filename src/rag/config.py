@@ -65,6 +65,10 @@ class Settings(BaseSettings):
         default=False, alias="ENABLE_SELECTIVE_GROUNDEDNESS"
     )
 
+    # Optional durable usage persistence (Supabase PostgREST; service key is server-only)
+    supabase_url: str = Field(default="", alias="SUPABASE_URL")
+    supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
+
     # LangSmith observability & cost estimation
     langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
