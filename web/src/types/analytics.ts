@@ -169,6 +169,20 @@ export interface RecentRun {
   tags: string[];
   error: boolean;
   thumbs_score: number | null;
+  estimated_cost_usd?: number | null;
+  cost_status?: string;
+  pricing_tier?: string;
+}
+export interface DailyUsagePoint {
+  date: string;
+  input_tokens: number;
+  output_tokens: number;
+  embedding_tokens: number;
+  generator_tokens: number;
+  total_rag_tokens: number;
+  estimated_cost_usd: number;
+  cost_complete: boolean;
+  requests: number;
 }
 
 export interface BenchmarkRecord {
@@ -207,6 +221,7 @@ export interface AnalyticsPayload {
   };
   model_breakdown?: ModelBreakdownRow[];
   user_breakdown?: UserBreakdownRow[];
+  daily_usage?: DailyUsagePoint[];
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
   benchmarks: {
