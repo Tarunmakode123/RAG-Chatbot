@@ -185,15 +185,24 @@ export default function TokensAnalyticsPage() {
         </div>}
       </Panel>
 
-      <Panel title="Budget & monthly forecast" subtitle="Configure limits through server environment variables: DAILY_COST_BUDGET_USD and MONTHLY_COST_BUDGET_USD.">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.today_cost_complete ? "Complete recorded cost" : "No complete daily cost telemetry"} />
-          <MetricCard label="Daily budget" value={fmtUsd(budget?.daily_limit_usd)} helper={budget?.daily_utilization == null ? "Set a daily budget to track utilization" : `${(budget.daily_utilization * 100).toFixed(1)}% utilized`} />
+      <Panel title="Budget & monthly forecast" subtitle="Limits are configured server-side with DAILY_COST_BUDGET_USD and MONTHLY_COST_BUDGET_USD.">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.daily_utilization == null ? (budget?.today_cost_complete ? "Daily limit not configured" : "Daily cost telemetry incomplete") : `${(budget.daily_utilization * 100).toFixed(1)}% of daily limit`} />
+          <MetricCard label="Daily budget" value={fmtUsd(budget?.daily_limit_usd)} helper="Configured daily spending limit" />
+          <MetricCard label="Month-to-date spend" value={fmtUsd(budget?.month_to_date_spend_usd)} helper={budget?.month_to_date_utilization == null ? "Incomplete month data or limit not set" : `${(budget.month_to_date_utilization * 100).toFixed(1)}% of monthly limit`} />
           <MetricCard label="Projected monthly spend" value={fmtUsd(budget?.projected_monthly_usd)} helper={`${budget?.projection_basis_days ?? 0} complete day(s) used for average`} />
-          <MetricCard label="Monthly budget" value={fmtUsd(budget?.monthly_limit_usd)} helper={budget?.monthly_utilization == null ? "Set a monthly budget to track utilization" : `${(budget.monthly_utilization * 100).toFixed(1)}% projected utilization`} />
+          <MetricCard label="Monthly budget" value={fmtUsd(budget?.monthly_limit_usd)} helper={budget?.monthly_utilization == null ? "Monthly limit not configured" : `${(budget.monthly_utilization * 100).toFixed(1)}% projected utilization`} />
+          <MetricCard label="Budget outlook" value={budget?.warning ? "Near limit" : "Within limit"} helper="Warning threshold: 80% of daily or monthly limit" accent={budget?.warning ? "amber" : "teal"} />
         </div>
-        {budget?.warning && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Warning: recorded daily spend or projected monthly spend has reached at least 80% of its configured budget.</p>}
-        {!budget?.daily_limit_usd && !budget?.monthly_limit_usd && <p className="mt-3 text-xs text-slate-500">Budgets are currently not configured. Add one or both variables in the backend deployment environment and redeploy.</p>}
+        {budget?.warning && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Budget warning: daily spend, month-to-date spend, or projected monthly spend has reached at least 80% of its configured limit.</p>}
+        {!budget?.daily_limit_usd && !budget?.monthly_limit_usd && <p className="mt-3 text-xs text-slate-500">Budgets are not configured yet. Set the two environment variables in the backend deployment to activate monitoring.</p>}
+      </Panel>
+      <Panel title="Period-over-period cost comparison" subtitle="Compares the first and second halves of the selected analytics window using complete-cost days only.">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <MetricCard label="Current period" value={fmtUsd(budget?.period_comparison.current_period_cost_usd)} helper={`${budget?.period_comparison.current_days ?? 0} complete day(s)`} />
+          <MetricCard label="Previous period" value={fmtUsd(budget?.period_comparison.previous_period_cost_usd)} helper={`${budget?.period_comparison.previous_days ?? 0} complete day(s)`} />
+          <MetricCard label="Change" value={budget?.period_comparison.change_percent == null ? "Unavailable" : `${budget.period_comparison.change_percent > 0 ? "+" : ""}${budget.period_comparison.change_percent.toFixed(1)}%`} helper="Current vs previous period" accent={budget?.period_comparison.change_percent != null && budget.period_comparison.change_percent > 0 ? "amber" : "teal"} />
+        </div>
       </Panel>
 
       <Panel title="Usage by user" subtitle="Anonymized user identifiers only. Ranking is based on recorded requests; no personal identity is exposed.">
@@ -252,10 +261,10 @@ export default function TokensAnalyticsPage() {
 
       <Panel title="Recent API activity" subtitle="Request-level details for debugging. The table uses recorded traces; it does not invent missing usage for failed requests.">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-left text-xs">
+          <table className="w-full min-w-[1300px] text-left text-xs">
             <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Input","Output","Embedding","RAG total","Est. cost","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {visibleRuns.length === 0 ? <tr><td colSpan={11} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
+              {visibleRuns.length === 0 ? <tr><td colSpan={13} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
                 const tokenCount = run.combined_total_tokens ?? run.total_tokens;
                 return <tr key={run.run_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="px-3 py-3 font-mono">{run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400">{(run.request_id ?? run.run_id).slice(0, 9)} <ExternalLink className="h-3 w-3" /></a> : (run.request_id ?? run.run_id).slice(0, 9)}</td>
@@ -266,6 +275,8 @@ export default function TokensAnalyticsPage() {
                   <td className="px-3 py-3 font-mono">{fmtInt(run.embedding_tokens)}</td>
                   <td className="px-3 py-3 font-mono font-semibold">{tokenCount !== null && tokenCount !== undefined && tokenCount > 0 ? tokenCount.toLocaleString() : "Unavailable"}</td>
                   <td className="px-3 py-3 font-mono">{fmtUsd(run.estimated_cost_usd)}</td>
+                  <td className="px-3 py-3">{run.pricing_tier ?? "—"}</td>
+                  <td className="px-3 py-3">{run.cost_status ?? "Unavailable"}</td>
                   <td className="px-3 py-3 font-mono">{Math.round(run.latency_ms).toLocaleString()} ms</td>
                   <td className="px-3 py-3">{run.cache_status ?? "—"}</td>
                   <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${run.error ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"}`}>{run.error ? "Failed" : "Success"}</span></td>
