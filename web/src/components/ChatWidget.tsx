@@ -345,7 +345,7 @@ export function ChatWidget({
           {quota && (
             <div className="border-b border-slate-200 bg-slate-50 px-4 py-1.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
               <div className="flex items-center justify-between">
-                <span>Daily token budget</span>
+                <span title="Per browser identity, not project-wide usage">Daily token budget · this browser</span>
                 <span className="font-mono font-semibold">
                   {quota.used_tokens.toLocaleString()} / {quota.limit_tokens.toLocaleString()}
                 </span>
@@ -365,6 +365,9 @@ export function ChatWidget({
                   }}
                 />
               </div>
+              <p className="mt-1 text-[9px] text-slate-500 dark:text-slate-400">
+                Cached answers use 0 new tokens. Project-wide usage is shown in Token &amp; Cost analytics.
+              </p>
             </div>
           )}
 

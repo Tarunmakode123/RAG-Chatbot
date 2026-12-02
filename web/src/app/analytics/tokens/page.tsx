@@ -107,6 +107,9 @@ export default function TokensAnalyticsPage() {
   const summary = data?.live_summary;
   const runs = data?.recent_runs ?? [];
   const models = data?.model_breakdown ?? [];
+  const dailyUsage = data?.daily_usage ?? [];
+  const userBreakdown = data?.user_breakdown ?? [];
+  const budget = data?.budget;
 
   if (loading && !summary) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">Loading token and cost analytics…</div>;
   if (!summary) return <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Token and cost telemetry is currently unavailable{errorMsg ? `: ${errorMsg}` : "."}</div>;
@@ -164,6 +167,48 @@ export default function TokensAnalyticsPage() {
         <MetricCard label="Requests" value={queries.toLocaleString()} helper={`${successful} successful · ${failed} failed · ${apiCalls} API calls`} accent={failed ? "amber" : "slate"} />
       </section>
 
+      <Panel title="Daily token & cost trends" subtitle="Daily input/output tokens and estimated embedding/generator spend. Values reflect available telemetry only.">
+        {dailyUsage.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No timestamped daily usage records are available.</p> : <div className="space-y-4">
+          {dailyUsage.map((day) => {
+            const maxTokens = Math.max(1, ...dailyUsage.map((d) => d.input_tokens + d.output_tokens));
+            const maxCost = Math.max(0.000001, ...dailyUsage.map((d) => d.embedding_cost_usd + d.generator_cost_usd));
+            return <div key={day.date} className="grid gap-2 sm:grid-cols-[90px_1fr_150px] sm:items-center">
+              <span className="text-xs text-slate-500">{day.date}</span>
+              <div className="space-y-2">
+                <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full bg-blue-500" style={{width: `${day.input_tokens / maxTokens * 100}%`}}/><div className="h-full bg-teal-500" style={{width: `${day.output_tokens / maxTokens * 100}%`}}/></div>
+                <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full bg-violet-500" style={{width: `${day.embedding_cost_usd / maxCost * 100}%`}}/><div className="h-full bg-amber-500" style={{width: `${day.generator_cost_usd / maxCost * 100}%`}}/></div>
+              </div>
+              <div className="text-right text-[11px]"><p className="font-mono font-semibold">{fmtInt(day.total_rag_tokens)} tokens</p><p className="text-slate-500">{day.cost_complete ? fmtUsd(day.estimated_cost_usd) : "Cost incomplete"}</p></div>
+            </div>;
+          })}
+          <div className="flex flex-wrap gap-4 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800"><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-blue-500"/>Input</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-teal-500"/>Output</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-violet-500"/>Embedding cost</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-amber-500"/>Generator cost</span></div>
+        </div>}
+      </Panel>
+
+      <Panel title="Budget & monthly forecast" subtitle="Limits are configured server-side with DAILY_COST_BUDGET_USD and MONTHLY_COST_BUDGET_USD.">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.daily_utilization == null ? (budget?.today_cost_complete ? "Daily limit not configured" : "Daily cost telemetry incomplete") : `${(budget.daily_utilization * 100).toFixed(1)}% of daily limit`} />
+          <MetricCard label="Daily budget" value={fmtUsd(budget?.daily_limit_usd)} helper="Configured daily spending limit" />
+          <MetricCard label="Month-to-date spend" value={fmtUsd(budget?.month_to_date_spend_usd)} helper={budget?.month_to_date_utilization == null ? "Incomplete month data or limit not set" : `${(budget.month_to_date_utilization * 100).toFixed(1)}% of monthly limit`} />
+          <MetricCard label="Projected monthly spend" value={fmtUsd(budget?.projected_monthly_usd)} helper={`${budget?.projection_basis_days ?? 0} complete day(s) used for average`} />
+          <MetricCard label="Monthly budget" value={fmtUsd(budget?.monthly_limit_usd)} helper={budget?.monthly_utilization == null ? "Monthly limit not configured" : `${(budget.monthly_utilization * 100).toFixed(1)}% projected utilization`} />
+          <MetricCard label="Budget outlook" value={budget?.warning ? "Near limit" : "Within limit"} helper="Warning threshold: 80% of daily or monthly limit" accent={budget?.warning ? "amber" : "teal"} />
+        </div>
+        {budget?.warning && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Budget warning: daily spend, month-to-date spend, or projected monthly spend has reached at least 80% of its configured limit.</p>}
+        {!budget?.daily_limit_usd && !budget?.monthly_limit_usd && <p className="mt-3 text-xs text-slate-500">Budgets are not configured yet. Set the two environment variables in the backend deployment to activate monitoring.</p>}
+      </Panel>
+      <Panel title="Period-over-period cost comparison" subtitle="Compares the first and second halves of the selected analytics window using complete-cost days only.">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <MetricCard label="Current period" value={fmtUsd(budget?.period_comparison.current_period_cost_usd)} helper={`${budget?.period_comparison.current_days ?? 0} complete day(s)`} />
+          <MetricCard label="Previous period" value={fmtUsd(budget?.period_comparison.previous_period_cost_usd)} helper={`${budget?.period_comparison.previous_days ?? 0} complete day(s)`} />
+          <MetricCard label="Change" value={budget?.period_comparison.change_percent == null ? "Unavailable" : `${budget.period_comparison.change_percent > 0 ? "+" : ""}${budget.period_comparison.change_percent.toFixed(1)}%`} helper="Current vs previous period" accent={budget?.period_comparison.change_percent != null && budget.period_comparison.change_percent > 0 ? "amber" : "teal"} />
+        </div>
+      </Panel>
+
+      <Panel title="Usage by user" subtitle="Anonymized user identifiers only. Ranking is based on recorded requests; no personal identity is exposed.">
+        {userBreakdown.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No user-level telemetry is available.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[600px] text-left text-xs"><thead><tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-700"><th className="py-2">User hash</th><th>Queries</th><th>RAG tokens</th><th>Estimated cost</th><th>Avg cost / query</th></tr></thead><tbody>{userBreakdown.map((u)=><tr key={u.user_hash} className="border-b border-slate-100 dark:border-slate-800"><td className="py-3 font-mono">{(u.user_hash ?? "anonymous").slice(0,12)}</td><td>{fmtInt(u.total_user_queries ?? u.total_runs)}</td><td>{fmtInt(u.total_rag_tokens ?? u.combined_total_tokens)}</td><td className="font-mono">{fmtUsd(u.estimated_cost_usd)}</td><td className="font-mono">{u.total_user_queries ? fmtUsd((u.estimated_cost_usd ?? 0)/u.total_user_queries) : "—"}</td></tr>)}</tbody></table></div>}
+      </Panel>
+
       <section className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <Panel title="Where are tokens being used?" subtitle="Generator token composition. Retrieval embeddings are shown separately because they belong to a different API call.">
           <div className="space-y-4">
@@ -216,16 +261,22 @@ export default function TokensAnalyticsPage() {
 
       <Panel title="Recent API activity" subtitle="Request-level details for debugging. The table uses recorded traces; it does not invent missing usage for failed requests.">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[850px] text-left text-xs">
-            <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Tokens","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
+          <table className="w-full min-w-[1300px] text-left text-xs">
+            <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Input","Output","Embedding","RAG total","Est. cost","Pricing tier","Cost status","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {visibleRuns.length === 0 ? <tr><td colSpan={7} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
+              {visibleRuns.length === 0 ? <tr><td colSpan={13} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
                 const tokenCount = run.combined_total_tokens ?? run.total_tokens;
                 return <tr key={run.run_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="px-3 py-3 font-mono">{run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400">{(run.request_id ?? run.run_id).slice(0, 9)} <ExternalLink className="h-3 w-3" /></a> : (run.request_id ?? run.run_id).slice(0, 9)}</td>
                   <td className="whitespace-nowrap px-3 py-3 text-slate-500">{run.timestamp ? new Date(run.timestamp).toLocaleString() : "—"}</td>
                   <td className="px-3 py-3 font-mono">{run.model_used ?? "—"}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.prompt_tokens)}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.output_tokens)}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.embedding_tokens)}</td>
                   <td className="px-3 py-3 font-mono font-semibold">{tokenCount !== null && tokenCount !== undefined && tokenCount > 0 ? tokenCount.toLocaleString() : "Unavailable"}</td>
+                  <td className="px-3 py-3 font-mono">{fmtUsd(run.estimated_cost_usd)}</td>
+                  <td className="px-3 py-3">{run.pricing_tier ?? "—"}</td>
+                  <td className="px-3 py-3">{run.cost_status ?? "Unavailable"}</td>
                   <td className="px-3 py-3 font-mono">{Math.round(run.latency_ms).toLocaleString()} ms</td>
                   <td className="px-3 py-3">{run.cache_status ?? "—"}</td>
                   <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${run.error ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"}`}>{run.error ? "Failed" : "Success"}</span></td>
