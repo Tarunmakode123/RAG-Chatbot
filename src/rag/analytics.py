@@ -1695,10 +1695,53 @@ def fetch_analytics_snapshot(
             default_embed_model=cfg.gemini_embed_model or "gemini-embedding-001",
         )
 
+    # Daily aggregates from deduplicated request records (not provider attempts).
+    daily_usage_map: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        raw_ts = str(rec.get("timestamp") or "")
+        if not raw_ts:
+            continue
+        try:
+            day = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).date().isoformat()
+        except ValueError:
+            continue
+        bucket = daily_usage_map.setdefault(day, {
+            "date": day, "input_tokens": 0, "output_tokens": 0,
+            "embedding_tokens": 0, "generator_tokens": 0,
+            "total_rag_tokens": 0, "estimated_cost_usd": 0.0,
+            "cost_complete": True, "requests": 0,
+        })
+        bucket["requests"] += 1
+        bucket["input_tokens"] += int(rec.get("prompt_tokens") or 0)
+        bucket["output_tokens"] += int(rec.get("output_tokens") or 0)
+        emb = rec.get("embedding_tokens")
+        gen = rec.get("total_tokens")
+        if emb is None or (int(rec.get("llm_calls") or 0) > 0 and gen is None):
+            bucket["cost_complete"] = False
+        else:
+            bucket["embedding_tokens"] += int(emb or 0)
+            bucket["generator_tokens"] += int(gen or 0)
+            bucket["total_rag_tokens"] += int(emb or 0) + int(gen or 0)
+        emb_cost = (rec.get("emb_cost_info") or {}).get("total_cost_usd")
+        gen_cost = (rec.get("gen_cost_info") or {}).get("total_cost_usd")
+        if emb_cost is None or gen_cost is None:
+            bucket["cost_complete"] = False
+        else:
+            bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"] + float(emb_cost) + float(gen_cost), 8)
+    daily_usage = [daily_usage_map[k] for k in sorted(daily_usage_map)]
+
     recent_runs = [
         {
             "run_id": r["run_id"],
             "request_id": r["request_id"],
+            "estimated_cost_usd": (
+                round(float((r.get("emb_cost_info") or {}).get("total_cost_usd") or 0.0)
+                + float((r.get("gen_cost_info") or {}).get("total_cost_usd") or 0.0), 8)
+                if (r.get("emb_cost_info") or {}).get("total_cost_usd") is not None
+                and (r.get("gen_cost_info") or {}).get("total_cost_usd") is not None else None
+            ),
+            "cost_status": (r.get("gen_cost_info") or {}).get("cost_status") or (r.get("emb_cost_info") or {}).get("cost_status") or "unavailable",
+            "pricing_tier": active_tier,
             "conversation_id": r["conversation_id"],
             "run_url": r["run_url"],
             "user_hash": r["user_hash"],
@@ -1854,6 +1897,7 @@ def fetch_analytics_snapshot(
         "token_distribution": tok_buckets,
         "model_breakdown": model_breakdown,
         "user_breakdown": user_breakdown,
+        "daily_usage": daily_usage,
         "experiments": experiments,
         "recent_runs": recent_runs,
         "benchmarks": load_saved_benchmarks(),
