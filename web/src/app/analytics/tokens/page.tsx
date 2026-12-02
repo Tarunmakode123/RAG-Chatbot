@@ -225,7 +225,7 @@ export default function TokensAnalyticsPage() {
                   <td className="px-3 py-3 font-mono">{run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400">{(run.request_id ?? run.run_id).slice(0, 9)} <ExternalLink className="h-3 w-3" /></a> : (run.request_id ?? run.run_id).slice(0, 9)}</td>
                   <td className="whitespace-nowrap px-3 py-3 text-slate-500">{run.timestamp ? new Date(run.timestamp).toLocaleString() : "—"}</td>
                   <td className="px-3 py-3 font-mono">{run.model_used ?? "—"}</td>
-                  <td className="px-3 py-3 font-mono font-semibold">{tokenCount > 0 ? tokenCount.toLocaleString() : "Unavailable"}</td>
+                  <td className="px-3 py-3 font-mono font-semibold">{tokenCount !== null && tokenCount !== undefined && tokenCount > 0 ? tokenCount.toLocaleString() : "Unavailable"}</td>
                   <td className="px-3 py-3 font-mono">{Math.round(run.latency_ms).toLocaleString()} ms</td>
                   <td className="px-3 py-3">{run.cache_status ?? "—"}</td>
                   <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${run.error ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"}`}>{run.error ? "Failed" : "Success"}</span></td>
