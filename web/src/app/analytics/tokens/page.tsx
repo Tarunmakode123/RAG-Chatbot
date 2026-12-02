@@ -109,6 +109,7 @@ export default function TokensAnalyticsPage() {
   const models = data?.model_breakdown ?? [];
   const dailyUsage = data?.daily_usage ?? [];
   const userBreakdown = data?.user_breakdown ?? [];
+  const budget = data?.budget;
 
   if (loading && !summary) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">Loading token and cost analytics…</div>;
   if (!summary) return <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Token and cost telemetry is currently unavailable{errorMsg ? `: ${errorMsg}` : "."}</div>;
@@ -166,26 +167,37 @@ export default function TokensAnalyticsPage() {
         <MetricCard label="Requests" value={queries.toLocaleString()} helper={`${successful} successful · ${failed} failed · ${apiCalls} API calls`} accent={failed ? "amber" : "slate"} />
       </section>
 
-      <Panel title="Daily token & cost trends" subtitle="Daily aggregates from deduplicated requests in the selected analytics window.">
-        {dailyUsage.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No timestamped daily usage records are available.</p> : <div className="space-y-3">
+      <Panel title="Daily token & cost trends" subtitle="Daily input/output tokens and estimated embedding/generator spend. Values reflect available telemetry only.">
+        {dailyUsage.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No timestamped daily usage records are available.</p> : <div className="space-y-4">
           {dailyUsage.map((day) => {
-            const maxTokens = Math.max(1, ...dailyUsage.map((d) => d.total_rag_tokens));
-            const maxCost = Math.max(0.000001, ...dailyUsage.map((d) => d.estimated_cost_usd));
-            return <div key={day.date} className="grid gap-2 sm:grid-cols-[90px_1fr_120px] sm:items-center">
+            const maxTokens = Math.max(1, ...dailyUsage.map((d) => d.input_tokens + d.output_tokens));
+            const maxCost = Math.max(0.000001, ...dailyUsage.map((d) => d.embedding_cost_usd + d.generator_cost_usd));
+            return <div key={day.date} className="grid gap-2 sm:grid-cols-[90px_1fr_150px] sm:items-center">
               <span className="text-xs text-slate-500">{day.date}</span>
-              <div className="space-y-1">
-                <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-teal-500" style={{width: `${day.total_rag_tokens / maxTokens * 100}%`}} /></div>
-                <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-violet-500" style={{width: `${day.estimated_cost_usd / maxCost * 100}%`}} /></div>
+              <div className="space-y-2">
+                <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full bg-blue-500" style={{width: `${day.input_tokens / maxTokens * 100}%`}}/><div className="h-full bg-teal-500" style={{width: `${day.output_tokens / maxTokens * 100}%`}}/></div>
+                <div className="flex h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full bg-violet-500" style={{width: `${day.embedding_cost_usd / maxCost * 100}%`}}/><div className="h-full bg-amber-500" style={{width: `${day.generator_cost_usd / maxCost * 100}%`}}/></div>
               </div>
               <div className="text-right text-[11px]"><p className="font-mono font-semibold">{fmtInt(day.total_rag_tokens)} tokens</p><p className="text-slate-500">{day.cost_complete ? fmtUsd(day.estimated_cost_usd) : "Cost incomplete"}</p></div>
             </div>;
           })}
-          <div className="flex flex-wrap gap-4 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800"><span> <span className="mr-1 inline-block h-2 w-2 rounded-sm bg-teal-500"/>RAG tokens</span><span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-violet-500"/>Estimated cost</span><span>Input: {fmtInt(dailyUsage.reduce((n,d)=>n+d.input_tokens,0))}</span><span>Output: {fmtInt(dailyUsage.reduce((n,d)=>n+d.output_tokens,0))}</span><span>Embedding: {fmtInt(dailyUsage.reduce((n,d)=>n+d.embedding_tokens,0))}</span><span>Generator: {fmtInt(dailyUsage.reduce((n,d)=>n+d.generator_tokens,0))}</span></div>
+          <div className="flex flex-wrap gap-4 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800"><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-blue-500"/>Input</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-teal-500"/>Output</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-violet-500"/>Embedding cost</span><span><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-amber-500"/>Generator cost</span></div>
         </div>}
       </Panel>
 
+      <Panel title="Budget & monthly forecast" subtitle="Configure limits through server environment variables: DAILY_COST_BUDGET_USD and MONTHLY_COST_BUDGET_USD.">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.today_cost_complete ? "Complete recorded cost" : "No complete daily cost telemetry"} />
+          <MetricCard label="Daily budget" value={fmtUsd(budget?.daily_limit_usd)} helper={budget?.daily_utilization == null ? "Set a daily budget to track utilization" : `${(budget.daily_utilization * 100).toFixed(1)}% utilized`} />
+          <MetricCard label="Projected monthly spend" value={fmtUsd(budget?.projected_monthly_usd)} helper={`${budget?.projection_basis_days ?? 0} complete day(s) used for average`} />
+          <MetricCard label="Monthly budget" value={fmtUsd(budget?.monthly_limit_usd)} helper={budget?.monthly_utilization == null ? "Set a monthly budget to track utilization" : `${(budget.monthly_utilization * 100).toFixed(1)}% projected utilization`} />
+        </div>
+        {budget?.warning && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Warning: recorded daily spend or projected monthly spend has reached at least 80% of its configured budget.</p>}
+        {!budget?.daily_limit_usd && !budget?.monthly_limit_usd && <p className="mt-3 text-xs text-slate-500">Budgets are currently not configured. Add one or both variables in the backend deployment environment and redeploy.</p>}
+      </Panel>
+
       <Panel title="Usage by user" subtitle="Anonymized user identifiers only. Ranking is based on recorded requests; no personal identity is exposed.">
-        {userBreakdown.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No user-level telemetry is available.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[600px] text-left text-xs"><thead><tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-700"><th className="py-2">User hash</th><th>Queries</th><th>RAG tokens</th><th>Estimated cost</th><th>Avg cost / query</th></tr></thead><tbody>{userBreakdown.map((u)=><tr key={u.user_hash} className="border-b border-slate-100 dark:border-slate-800"><td className="py-3 font-mono">{u.user_hash.slice(0,12)}</td><td>{fmtInt(u.total_user_queries ?? u.total_runs)}</td><td>{fmtInt(u.total_rag_tokens ?? u.combined_total_tokens)}</td><td className="font-mono">{fmtUsd(u.estimated_cost_usd)}</td><td className="font-mono">{u.total_user_queries ? fmtUsd((u.estimated_cost_usd ?? 0)/u.total_user_queries) : "—"}</td></tr>)}</tbody></table></div>}
+        {userBreakdown.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No user-level telemetry is available.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[600px] text-left text-xs"><thead><tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-700"><th className="py-2">User hash</th><th>Queries</th><th>RAG tokens</th><th>Estimated cost</th><th>Avg cost / query</th></tr></thead><tbody>{userBreakdown.map((u)=><tr key={u.user_hash} className="border-b border-slate-100 dark:border-slate-800"><td className="py-3 font-mono">{(u.user_hash ?? "anonymous").slice(0,12)}</td><td>{fmtInt(u.total_user_queries ?? u.total_runs)}</td><td>{fmtInt(u.total_rag_tokens ?? u.combined_total_tokens)}</td><td className="font-mono">{fmtUsd(u.estimated_cost_usd)}</td><td className="font-mono">{u.total_user_queries ? fmtUsd((u.estimated_cost_usd ?? 0)/u.total_user_queries) : "—"}</td></tr>)}</tbody></table></div>}
       </Panel>
 
       <section className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
