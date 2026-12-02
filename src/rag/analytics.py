@@ -222,10 +222,11 @@ def _summarize_api_records_for_query(
 
     prompt_tokens = sum(p_vals) if p_vals else None
     output_tokens = sum(o_vals) if o_vals else None
-    reasoning_tokens = sum(r_vals) if (r_vals and missing_reasoning_attempts == 0) else (
-        sum(r_vals) if r_vals else None
+    # A component total is complete only when every provider attempt returned that component.
+    reasoning_tokens = (
+        sum(r_vals) if (r_vals and missing_reasoning_attempts == 0) else None
     )
-    total_tokens = sum(t_vals) if t_vals else None
+    total_tokens = sum(t_vals) if (t_vals and missing_gen_attempts == 0) else None
     tool_use_prompt_tokens = sum(tu_vals) if tu_vals else None
     cached_content_tokens = sum(c_vals) if c_vals else None
 
@@ -1028,17 +1029,27 @@ def summarize_normalized_runs(
         if r.get("cached_content_tokens") is not None
     ]
 
-    gen_calls_with_missing_usage = sum(
-        1
-        for r in query_records
-        if int(r.get("llm_calls", 0)) > 0 and r.get("total_tokens") is None
-    )
-    gen_calls_with_missing_reasoning = sum(
-        1
-        for r in query_records
-        if (r.get("llm_calls", 0) > 0 or (r.get("total_tokens") or 0) > 0)
-        and r.get("reasoning_tokens") is None
-    )
+    gen_calls_with_missing_usage = 0
+    gen_calls_with_missing_reasoning = 0
+    for request in query_records:
+        provider_attempts = [
+            attempt for attempt in (request.get("api_usage_records") or [])
+            if isinstance(attempt, dict) and attempt.get("api_call_type") == "generator"
+        ]
+        if provider_attempts:
+            gen_calls_with_missing_usage += sum(
+                1 for attempt in provider_attempts
+                if _opt_int((attempt.get("normalized_tokens") or attempt).get("total_tokens")) is None
+            )
+            gen_calls_with_missing_reasoning += sum(
+                1 for attempt in provider_attempts
+                if _opt_int((attempt.get("normalized_tokens") or attempt).get("reasoning_tokens")) is None
+            )
+        elif int(request.get("llm_calls", 0)) > 0 or request.get("total_tokens") is not None:
+            if request.get("total_tokens") is None:
+                gen_calls_with_missing_usage += 1
+            if request.get("reasoning_tokens") is None:
+                gen_calls_with_missing_reasoning += 1
 
     total_prompt = sum(prompt_vals)
     total_output = sum(output_vals)
