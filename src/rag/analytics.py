@@ -1766,7 +1766,9 @@ def fetch_analytics_snapshot(
     daily_spend = today_usage["estimated_cost_usd"] if today_usage and today_usage["cost_complete"] else None
     current_month = datetime.now(UTC).date().strftime("%Y-%m")
     month_to_date_days = [d for d in daily_usage if d["date"].startswith(current_month)]
-    month_to_date_complete = bool(month_to_date_days) and all(d["cost_complete"] for d in month_to_date_days)
+    month_start = datetime.now(UTC).date().replace(day=1)
+    month_window_is_complete = hours >= (datetime.now(UTC).date() - month_start).days * 24 + 24
+    month_to_date_complete = month_window_is_complete and bool(month_to_date_days) and all(d["cost_complete"] for d in month_to_date_days)
     month_to_date_spend = (
         round(sum(d["estimated_cost_usd"] for d in month_to_date_days), 8)
         if month_to_date_complete else None
