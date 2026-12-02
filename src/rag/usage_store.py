@@ -103,3 +103,56 @@ def persist_api_usage_records(records: list[dict[str, Any]] | None, *, settings:
     finally:
         if owns_client:
             client.close()
+
+def fetch_persisted_api_usage_records(*, hours: int, settings: Settings | None = None, http_client: httpx.Client | None = None) -> list[dict[str, Any]]:
+    """Read persisted provider attempts for the analytics window; gracefully fall back when unavailable."""
+    cfg = settings or get_settings()
+    url = cfg.supabase_url.strip().rstrip('/')
+    key = cfg.supabase_service_role_key.strip()
+    if not url or not key:
+        return []
+    owns_client = http_client is None
+    client = http_client or httpx.Client(timeout=8.0)
+    try:
+        from datetime import timedelta, timezone
+        since = (datetime.now(timezone.utc) - timedelta(hours=max(1, hours))).isoformat()
+        response = client.get(
+            f'{url}/rest/v1/api_usage_records',
+            params={'select': '*', 'created_at': f'gte.{since}', 'order': 'created_at.desc', 'limit': '1000'},
+            headers={'apikey': key, 'Authorization': f'Bearer {key}'},
+        )
+        response.raise_for_status()
+        rows = response.json()
+        result = []
+        for row in rows if isinstance(rows, list) else []:
+            tokens = {
+                'prompt_tokens': row.get('prompt_tokens'),
+                'output_tokens': row.get('visible_output_tokens'),
+                'reasoning_tokens': row.get('reasoning_tokens'),
+                'total_tokens': row.get('api_reported_total_tokens'),
+                'tool_use_prompt_tokens': row.get('tool_use_prompt_tokens'),
+                'cached_content_tokens': row.get('cached_content_tokens'),
+                'embedding_tokens': row.get('embedding_tokens'),
+                'token_source': row.get('token_source'),
+                'prompt_tokens_details': row.get('input_tokens_by_modality'),
+                'candidates_tokens_details': row.get('output_tokens_by_modality'),
+            }
+            result.append({
+                'request_id': row.get('request_id'), 'conversation_id': row.get('conversation_id'),
+                'provider': row.get('provider') or 'google', 'model': row.get('model'),
+                'api_call_type': row.get('api_call_type'), 'attempt_number': row.get('attempt_number') or 1,
+                'request_status': row.get('request_status') or 'success',
+                'usage_available': any(v is not None for v in tokens.values()),
+                'normalized_tokens': tokens, 'raw_usage_metadata': row.get('raw_usage_metadata'),
+                'timestamp': row.get('created_at') or '', 'estimated_cost_usd': row.get('estimated_cost_usd'),
+                'paid_tier_estimated_cost_usd': None, 'verified_billing_cost_usd': row.get('verified_billing_cost_usd'),
+                'cost_status': row.get('cost_status'), 'pricing_tier': row.get('pricing_tier'),
+                'sync_source': row.get('sync_source') or 'gemini_sdk', 'user_id': row.get('user_id') or 'anonymous',
+            })
+        return result
+    except Exception as exc:
+        logger.warning('Usage telemetry read failed: %s', type(exc).__name__)
+        return []
+    finally:
+        if owns_client:
+            client.close()
