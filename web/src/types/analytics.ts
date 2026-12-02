@@ -193,6 +193,9 @@ export interface BudgetStatus {
   today_spend_usd: number | null;
   today_cost_complete: boolean;
   daily_utilization: number | null;
+  month_to_date_spend_usd?: number | null;
+  month_to_date_cost_complete?: boolean;
+  month_to_date_utilization?: number | null;
   projected_monthly_usd: number | null;
   monthly_utilization: number | null;
   warning: boolean;
