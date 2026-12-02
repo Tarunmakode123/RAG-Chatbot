@@ -28,6 +28,7 @@ from src.rag.models import (  # noqa: E402
 )
 from src.rag.quota import TokenQuotaManager  # noqa: E402
 from src.rag.retriever import load_cached_retriever  # noqa: E402
+from src.rag.usage_store import persist_api_usage_records  # noqa: E402
 
 
 class SlidingWindowRateLimiter:
@@ -222,13 +223,22 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             partial_tele = getattr(exc, "_rag_telemetry", None)
             if isinstance(partial_tele, dict):
+                records = partial_tele.get("api_usage_records") or []
+                # Persist each completed provider attempt even when the overall RAG request fails.
+                persist_api_usage_records(records, settings=cfg)
                 mgr.consume_usage(
                     user_key,
-                    api_usage_records=partial_tele.get("api_usage_records"),
+                    api_usage_records=records,
                     token_usage=partial_tele.get("token_usage"),
                     request_id=partial_tele.get("request_id"),
                 )
             raise
+
+        # Best-effort storage must never turn a successful user request into an API failure.
+        persist_api_usage_records(
+            chat_response.metadata.get("api_usage_records") or [],
+            settings=cfg,
+        )
 
         post_quota = mgr.consume_usage(
             user_key,

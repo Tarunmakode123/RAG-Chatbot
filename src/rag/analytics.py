@@ -11,6 +11,7 @@ from typing import Any
 
 from src.rag.config import Settings, get_settings
 from src.rag.logging_utils import get_langsmith_client
+from src.rag.usage_store import fetch_persisted_api_usage_records
 from src.rag.pricing import (
     MODEL_PRICING_CATALOG,
     calculate_api_call_cost,
@@ -1590,7 +1591,9 @@ def fetch_analytics_snapshot(
         except Exception as exc:  # noqa: BLE001 - return graceful empty telemetry on API fault
             langsmith_error = type(exc).__name__
 
-    records = merge_and_deduplicate_runs(raw_runs, direct_gemini_records, settings=cfg)
+    persisted_records = fetch_persisted_api_usage_records(hours=hours, settings=cfg)
+    direct_records = list(direct_gemini_records or []) + persisted_records
+    records = merge_and_deduplicate_runs(raw_runs, direct_records or None, settings=cfg)
     active_tier = normalize_pricing_tier(cfg.gemini_pricing_tier)
 
     overall = summarize_normalized_runs(
