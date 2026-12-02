@@ -262,7 +262,7 @@ export default function TokensAnalyticsPage() {
       <Panel title="Recent API activity" subtitle="Request-level details for debugging. The table uses recorded traces; it does not invent missing usage for failed requests.">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1300px] text-left text-xs">
-            <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Input","Output","Embedding","RAG total","Est. cost","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
+            <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Input","Output","Embedding","RAG total","Est. cost","Pricing tier","Cost status","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {visibleRuns.length === 0 ? <tr><td colSpan={13} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
                 const tokenCount = run.combined_total_tokens ?? run.total_tokens;
