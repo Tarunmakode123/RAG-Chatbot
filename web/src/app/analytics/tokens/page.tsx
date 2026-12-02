@@ -107,6 +107,8 @@ export default function TokensAnalyticsPage() {
   const summary = data?.live_summary;
   const runs = data?.recent_runs ?? [];
   const models = data?.model_breakdown ?? [];
+  const dailyUsage = data?.daily_usage ?? [];
+  const userBreakdown = data?.user_breakdown ?? [];
 
   if (loading && !summary) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">Loading token and cost analytics…</div>;
   if (!summary) return <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Token and cost telemetry is currently unavailable{errorMsg ? `: ${errorMsg}` : "."}</div>;
@@ -164,6 +166,28 @@ export default function TokensAnalyticsPage() {
         <MetricCard label="Requests" value={queries.toLocaleString()} helper={`${successful} successful · ${failed} failed · ${apiCalls} API calls`} accent={failed ? "amber" : "slate"} />
       </section>
 
+      <Panel title="Daily token & cost trends" subtitle="Daily aggregates from deduplicated requests in the selected analytics window.">
+        {dailyUsage.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No timestamped daily usage records are available.</p> : <div className="space-y-3">
+          {dailyUsage.map((day) => {
+            const maxTokens = Math.max(1, ...dailyUsage.map((d) => d.total_rag_tokens));
+            const maxCost = Math.max(0.000001, ...dailyUsage.map((d) => d.estimated_cost_usd));
+            return <div key={day.date} className="grid gap-2 sm:grid-cols-[90px_1fr_120px] sm:items-center">
+              <span className="text-xs text-slate-500">{day.date}</span>
+              <div className="space-y-1">
+                <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-teal-500" style={{width: `${day.total_rag_tokens / maxTokens * 100}%`}} /></div>
+                <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-violet-500" style={{width: `${day.estimated_cost_usd / maxCost * 100}%`}} /></div>
+              </div>
+              <div className="text-right text-[11px]"><p className="font-mono font-semibold">{fmtInt(day.total_rag_tokens)} tokens</p><p className="text-slate-500">{day.cost_complete ? fmtUsd(day.estimated_cost_usd) : "Cost incomplete"}</p></div>
+            </div>;
+          })}
+          <div className="flex flex-wrap gap-4 border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800"><span> <span className="mr-1 inline-block h-2 w-2 rounded-sm bg-teal-500"/>RAG tokens</span><span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-violet-500"/>Estimated cost</span><span>Input: {fmtInt(dailyUsage.reduce((n,d)=>n+d.input_tokens,0))}</span><span>Output: {fmtInt(dailyUsage.reduce((n,d)=>n+d.output_tokens,0))}</span><span>Embedding: {fmtInt(dailyUsage.reduce((n,d)=>n+d.embedding_tokens,0))}</span><span>Generator: {fmtInt(dailyUsage.reduce((n,d)=>n+d.generator_tokens,0))}</span></div>
+        </div>}
+      </Panel>
+
+      <Panel title="Usage by user" subtitle="Anonymized user identifiers only. Ranking is based on recorded requests; no personal identity is exposed.">
+        {userBreakdown.length === 0 ? <p className="py-6 text-center text-xs text-slate-500">No user-level telemetry is available.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[600px] text-left text-xs"><thead><tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-700"><th className="py-2">User hash</th><th>Queries</th><th>RAG tokens</th><th>Estimated cost</th><th>Avg cost / query</th></tr></thead><tbody>{userBreakdown.map((u)=><tr key={u.user_hash} className="border-b border-slate-100 dark:border-slate-800"><td className="py-3 font-mono">{u.user_hash.slice(0,12)}</td><td>{fmtInt(u.total_user_queries ?? u.total_runs)}</td><td>{fmtInt(u.total_rag_tokens ?? u.combined_total_tokens)}</td><td className="font-mono">{fmtUsd(u.estimated_cost_usd)}</td><td className="font-mono">{u.total_user_queries ? fmtUsd((u.estimated_cost_usd ?? 0)/u.total_user_queries) : "—"}</td></tr>)}</tbody></table></div>}
+      </Panel>
+
       <section className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
         <Panel title="Where are tokens being used?" subtitle="Generator token composition. Retrieval embeddings are shown separately because they belong to a different API call.">
           <div className="space-y-4">
@@ -219,13 +243,17 @@ export default function TokensAnalyticsPage() {
           <table className="w-full min-w-[850px] text-left text-xs">
             <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Tokens","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {visibleRuns.length === 0 ? <tr><td colSpan={7} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
+              {visibleRuns.length === 0 ? <tr><td colSpan={11} className="py-8 text-center text-slate-500">No requests in this time window.</td></tr> : visibleRuns.map((run) => {
                 const tokenCount = run.combined_total_tokens ?? run.total_tokens;
                 return <tr key={run.run_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                   <td className="px-3 py-3 font-mono">{run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-teal-700 hover:underline dark:text-teal-400">{(run.request_id ?? run.run_id).slice(0, 9)} <ExternalLink className="h-3 w-3" /></a> : (run.request_id ?? run.run_id).slice(0, 9)}</td>
                   <td className="whitespace-nowrap px-3 py-3 text-slate-500">{run.timestamp ? new Date(run.timestamp).toLocaleString() : "—"}</td>
                   <td className="px-3 py-3 font-mono">{run.model_used ?? "—"}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.prompt_tokens)}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.output_tokens)}</td>
+                  <td className="px-3 py-3 font-mono">{fmtInt(run.embedding_tokens)}</td>
                   <td className="px-3 py-3 font-mono font-semibold">{tokenCount !== null && tokenCount !== undefined && tokenCount > 0 ? tokenCount.toLocaleString() : "Unavailable"}</td>
+                  <td className="px-3 py-3 font-mono">{fmtUsd(run.estimated_cost_usd)}</td>
                   <td className="px-3 py-3 font-mono">{Math.round(run.latency_ms).toLocaleString()} ms</td>
                   <td className="px-3 py-3">{run.cache_status ?? "—"}</td>
                   <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${run.error ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"}`}>{run.error ? "Failed" : "Success"}</span></td>
