@@ -26,6 +26,7 @@ def _settings(**overrides: object) -> Settings:
         "SIMILARITY_THRESHOLD": 0.5,
         "TOP_K": 2,
         "LANGSMITH_TRACING": False,
+        "ENABLE_SEMANTIC_CACHE": False,
     }
     defaults.update(overrides)
     return Settings(**defaults)  # type: ignore[arg-type]

@@ -30,7 +30,7 @@ jobs:
           LANGSMITH_TRACING: "false"
         run: pytest -v
 
-      - name: Run DeepEval offline subset gate
+      - name: Run DeepEval subset gate when provider credentials are configured
         env:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
@@ -39,7 +39,12 @@ jobs:
           GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
-        run: python eval/pipeline_eval.py --subset 6
+        run: |
+          if [ -z "$GOOGLE_API_KEY" ] || [ -z "$GEMINI_MODEL" ] || [ -z "$GEMINI_EMBED_MODEL" ] || [ -z "$PINECONE_API_KEY" ] || [ -z "$PINECONE_INDEX_HOST" ]; then
+            echo "::notice::Skipping DeepEval: Gemini and Pinecone credentials/model variables are not configured for this repository."
+            exit 0
+          fi
+          python eval/pipeline_eval.py --subset 6
 
   web-build:
     runs-on: ubuntu-latest
@@ -49,8 +54,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: web/package-lock.json
 
       - name: Install web dependencies and build Next.js app
         working-directory: web

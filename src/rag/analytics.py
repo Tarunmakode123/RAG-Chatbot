@@ -12,7 +12,6 @@ from typing import Any
 
 from src.rag.config import Settings, get_settings
 from src.rag.logging_utils import get_langsmith_client
-from src.rag.usage_store import fetch_persisted_api_usage_records
 from src.rag.pricing import (
     MODEL_PRICING_CATALOG,
     calculate_api_call_cost,
@@ -20,6 +19,7 @@ from src.rag.pricing import (
     get_pricing_catalog,
     normalize_pricing_tier,
 )
+from src.rag.usage_store import fetch_persisted_api_usage_records
 
 BENCHMARK_DIR = Path("data/benchmarks")
 _METRICS_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}

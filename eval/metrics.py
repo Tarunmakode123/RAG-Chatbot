@@ -130,7 +130,7 @@ def measure_with_retry(
         try:
             metric.measure(test_case)
             score = float(getattr(metric, "score", 0.0) or 0.0)
-            passed = bool(getattr(metric, "is_successful", lambda: score >= 0.5)())
+            passed = bool(getattr(metric, "is_successful", lambda score=score: score >= 0.5)())
             reason = str(getattr(metric, "reason", "") or "")
             if cache is not None and cache_key is not None:
                 cache.set(cache_key, {"score": score, "passed": passed, "reason": reason})

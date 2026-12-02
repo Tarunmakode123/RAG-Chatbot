@@ -6,7 +6,12 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from src.rag.llm import NOT_FOUND_MESSAGE, SYSTEM_PROMPT, classify_prompt_injection, verify_answer_groundedness
+from src.rag.llm import (
+    NOT_FOUND_MESSAGE,
+    SYSTEM_PROMPT,
+    classify_prompt_injection,
+    verify_answer_groundedness,
+)
 from src.rag.models import ChatTurn, RetrievedChunk
 
 if TYPE_CHECKING:

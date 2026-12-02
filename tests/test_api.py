@@ -26,6 +26,7 @@ def _test_settings(**overrides: object) -> Settings:
         "RATE_LIMIT_PER_MINUTE": 5,
         "MAX_REQUEST_BYTES": 2048,
         "LANGSMITH_TRACING": False,
+        "ENABLE_SEMANTIC_CACHE": False,
     }
     defaults.update(overrides)
     return Settings(**defaults)  # type: ignore[arg-type]
@@ -124,10 +125,10 @@ def test_cors_restricts_origins() -> None:
 
 
 def test_request_size_limit_returns_413() -> None:
-    app = create_app(_test_settings(MAX_REQUEST_BYTES=128))
+    app = create_app(_test_settings(MAX_REQUEST_BYTES=1024))
     client = TestClient(app)
 
-    res = client.post("/api/chat", json={"question": "x" * 300, "history": []})
+    res = client.post("/api/chat", json={"question": "x" * 1500, "history": []})
     assert res.status_code == 413
 
 

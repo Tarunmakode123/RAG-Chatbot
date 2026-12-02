@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -114,8 +114,8 @@ def fetch_persisted_api_usage_records(*, hours: int, settings: Settings | None =
     owns_client = http_client is None
     client = http_client or httpx.Client(timeout=8.0)
     try:
-        from datetime import timedelta, timezone
-        since = (datetime.now(timezone.utc) - timedelta(hours=max(1, hours))).isoformat()
+        from datetime import timedelta
+        since = (datetime.now(UTC) - timedelta(hours=max(1, hours))).isoformat()
         response = client.get(
             f'{url}/rest/v1/api_usage_records',
             params={'select': '*', 'created_at': f'gte.{since}', 'order': 'created_at.desc', 'limit': '1000'},
