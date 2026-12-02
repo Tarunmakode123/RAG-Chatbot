@@ -671,6 +671,7 @@ def _ns_run_from_dict(raw: dict[str, object]) -> SimpleNamespace:
 
 def test_scenario_a_through_g_telemetry_pricing_and_langsmith(monkeypatch) -> None:
     import json
+
     import pytest
 
     from src.rag.cache import TwoTierSemanticCache
