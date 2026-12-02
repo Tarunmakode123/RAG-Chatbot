@@ -1689,7 +1689,7 @@ def fetch_analytics_snapshot(
             "output_tokens": r["output_tokens"],
             "reasoning_tokens": r["reasoning_tokens"],
             "gemini_output_tokens": r["gemini_output_tokens"],
-            "total_tokens": r["total_tokens"] or 0,
+            "total_tokens": r["total_tokens"],
             "combined_total_tokens": r["combined_total_tokens"],
             "reconciliation_status": r["reconciliation"]["status"],
             "embedding_calls": r["embedding_calls"],
