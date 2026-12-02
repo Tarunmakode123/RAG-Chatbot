@@ -208,18 +208,34 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 },
             )
 
-        chat_response = run_pipeline(
-            payload.question,
-            history=payload.history,
-            settings=cfg,
-            retriever=application.state.retriever_override,
-            genai_client=application.state.genai_client_override,
-            semantic_cache=application.state.semantic_cache_override,
-            user_hash=pre_quota.user_hash,
-            conversation_id=payload.conversation_id,
+        try:
+            chat_response = run_pipeline(
+                payload.question,
+                history=payload.history,
+                settings=cfg,
+                retriever=application.state.retriever_override,
+                genai_client=application.state.genai_client_override,
+                semantic_cache=application.state.semantic_cache_override,
+                user_hash=pre_quota.user_hash,
+                conversation_id=payload.conversation_id,
+            )
+        except Exception as exc:
+            partial_tele = getattr(exc, "_rag_telemetry", None)
+            if isinstance(partial_tele, dict):
+                mgr.consume_usage(
+                    user_key,
+                    api_usage_records=partial_tele.get("api_usage_records"),
+                    token_usage=partial_tele.get("token_usage"),
+                    request_id=partial_tele.get("request_id"),
+                )
+            raise
+
+        post_quota = mgr.consume_usage(
+            user_key,
+            api_usage_records=chat_response.metadata.get("api_usage_records"),
+            token_usage=chat_response.metadata.get("token_usage"),
+            request_id=chat_response.metadata.get("request_id"),
         )
-        used_tokens = int((chat_response.metadata.get("token_usage") or {}).get("total_tokens") or 0)
-        post_quota = mgr.consume(user_key, used_tokens)
         chat_response.metadata["quota"] = post_quota.to_dict()
 
         if response is not None:

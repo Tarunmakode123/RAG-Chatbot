@@ -18,6 +18,22 @@ export interface QuotaInfo {
   remaining_tokens: number;
   reset_in_seconds: number;
   allowed: boolean;
+  generator_tokens_used?: number;
+  embedding_tokens_used?: number | null;
+  combined_rag_tokens_used?: number | null;
+  embedding_metadata_complete?: boolean;
+  quota_scope?: string;
+  last_request_tokens?: {
+    embedding_calls: number;
+    generator_calls: number;
+    embedding_tokens: number | null;
+    generator_tokens: number | null;
+    combined_rag_tokens: number | null;
+    quota_tokens_deducted: number;
+    embedding_metadata_available: boolean;
+    generator_metadata_available: boolean;
+    quota_scope: string;
+  };
 }
 
 export interface ChatResponse {

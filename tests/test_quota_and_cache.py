@@ -262,8 +262,126 @@ def test_api_quota_endpoint_and_429_block() -> None:
 
     first = chat_fn(ChatRequest(question="Annual leave?"), request=req, response=resp)
     assert first.metadata["quota"]["used_tokens"] == 350
+    assert first.metadata["quota"]["generator_tokens_used"] == 350
+    assert first.metadata["quota"]["embedding_tokens_used"] is None
+    assert first.metadata["quota"]["combined_rag_tokens_used"] is None
+    assert first.metadata["quota"]["quota_scope"] == "generator_only_embedding_unavailable"
     assert first.metadata["quota"]["remaining_tokens"] == 0
     assert resp.headers["X-Quota-Remaining"] == "0"
 
     second = chat_fn(ChatRequest(question="Annual leave again?"), request=req, response=resp)
     assert second.status_code == 429
+
+
+def test_scenario_f_combined_rag_quota_and_idempotent_dedup() -> None:
+    class VerifiedCountModels:
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=14)
+
+        def generate_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(
+                text=json.dumps({"answer": "20 days [HR.pdf p.3].", "found_in_context": True}),
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=628,
+                    candidates_token_count=43,
+                    thoughts_token_count=32,
+                    total_token_count=703,
+                ),
+            )
+
+    def pc_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "matches": [
+                    {
+                        "id": "HR.pdf::p3::c0",
+                        "score": 0.75,
+                        "metadata": {"source_file": "HR.pdf", "page": 3, "text": "20 days leave."},
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        GOOGLE_API_KEY="g-key",
+        GEMINI_MODEL="gemini-2.5-flash",
+        GEMINI_EMBED_MODEL="gemini-embedding-001",
+        PINECONE_API_KEY="pc-key",
+        PINECONE_INDEX_HOST="https://example.pinecone.io",
+        DAILY_TOKEN_QUOTA=15000,
+        ENABLE_SEMANTIC_CACHE=False,
+        LANGSMITH_TRACING=False,
+    )
+    app = create_app(settings)
+    app.state.retriever_override = PineconeRetriever(
+        pinecone_api_key="pc-key",
+        index_host="https://example.pinecone.io",
+        http_client=httpx.Client(transport=httpx.MockTransport(pc_handler)),
+    )
+    app.state.genai_client_override = SimpleNamespace(models=VerifiedCountModels())
+
+    chat_fn = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chat")
+    req = SimpleNamespace(headers={"x-user-id": "user-rag-quota"}, client=None)
+    resp = SimpleNamespace(headers={})
+
+    res = chat_fn(ChatRequest(question="Annual leave?"), request=req, response=resp)
+    q = res.metadata["quota"]
+    assert q["embedding_tokens_used"] == 14
+    assert q["generator_tokens_used"] == 703
+    assert q["combined_rag_tokens_used"] == 717
+    assert q["used_tokens"] == 717
+    assert q["quota_scope"] == "combined_rag"
+    assert q["remaining_tokens"] == 15000 - 717
+    assert resp.headers["X-Quota-Used"] == "717"
+    assert resp.headers["X-Quota-Generator-Used"] == "703"
+    assert resp.headers["X-Quota-Embedding-Used"] == "14"
+
+    # Re-consuming duplicate records or same request_id must never double count
+    mgr: TokenQuotaManager = app.state.quota_manager
+    dup_status = mgr.consume_usage(
+        "user-rag-quota",
+        api_usage_records=res.metadata["api_usage_records"] * 2,
+        token_usage=res.metadata["token_usage"],
+        request_id=res.metadata["request_id"],
+    )
+    assert dup_status.used_tokens == 717
+
+    # Failed /api/chat after consuming embedding(14) + generator(500) must still debit verified tokens
+    import pytest
+
+    class FailingAfterGenModels:
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=14)
+
+        def generate_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(
+                text='{"truncated": true',
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=200,
+                    candidates_token_count=40,
+                    thoughts_token_count=10,
+                    total_token_count=250,
+                ),
+            )
+
+    app.state.genai_client_override = SimpleNamespace(models=FailingAfterGenModels())
+    with pytest.raises(RuntimeError):
+        chat_fn(
+            ChatRequest(question="Will fail after 2 attempts"),
+            request=SimpleNamespace(headers={"x-user-id": "user-failed-quota"}, client=None),
+            response=SimpleNamespace(headers={}),
+        )
+    failed_quota = mgr.check_available("user-failed-quota")
+    # 14 embedding + 250 * 2 generator attempts = 514 tokens verified consumed before 500 error
+    assert failed_quota.used_tokens == 514
+    assert failed_quota.embedding_tokens_used == 14
+    assert failed_quota.generator_tokens_used == 500
+    assert failed_quota.combined_rag_tokens_used == 514

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
@@ -38,6 +39,21 @@ class LLMResult(Generic[TModel]):
     data: TModel
     token_usage: dict[str, Any]
     attempt_records: list[dict[str, Any]] = field(default_factory=list)
+
+
+class LLMGenerationError(RuntimeError):
+    """Raised when structured LLM generation fails, retaining per-attempt usage telemetry."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempt_records: list[dict[str, Any]] | None = None,
+        last_error: Exception | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.attempt_records = attempt_records or []
+        self.last_error = last_error
 
 
 def _opt_int(obj: object, attr: str) -> int | None:
@@ -126,6 +142,64 @@ def _extract_token_usage(response: object) -> dict[str, Any]:
     }
 
 
+def _aggregate_attempt_usage(attempt_records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Sum verified token usage across attempts of one structured call without fabricating missing fields."""
+    if not attempt_records:
+        return {}
+    int_keys = (
+        "prompt_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+        "tool_use_prompt_tokens",
+        "cached_content_tokens",
+    )
+    aggregated: dict[str, Any] = {
+        "llm_calls": len(attempt_records),
+    }
+    retries = max(0, len(attempt_records) - 1)
+    if retries > 0:
+        aggregated["llm_retries"] = retries
+
+    any_usage = any(bool(rec.get("usage_available")) for rec in attempt_records)
+    aggregated["usage_available"] = any_usage
+
+    for k in int_keys:
+        vals = [
+            rec["usage"].get(k)
+            for rec in attempt_records
+            if isinstance(rec.get("usage"), dict) and rec["usage"].get(k) is not None
+        ]
+        if vals:
+            aggregated[k] = sum(int(v) for v in vals)
+        elif any_usage:
+            aggregated[k] = None
+
+    for mod_key in ("prompt_tokens_details", "candidates_tokens_details"):
+        merged_mod: dict[str, int] = {}
+        for rec in attempt_records:
+            u = rec.get("usage")
+            if isinstance(u, dict) and isinstance(u.get(mod_key), dict):
+                for m, c in u[mod_key].items():
+                    if c is not None:
+                        merged_mod[str(m)] = merged_mod.get(str(m), 0) + int(c)
+        if merged_mod:
+            aggregated[mod_key] = merged_mod
+
+    raw_list = [
+        rec["usage"].get("raw_usage_metadata")
+        for rec in attempt_records
+        if isinstance(rec.get("usage"), dict) and rec["usage"].get("raw_usage_metadata") is not None
+    ]
+    if len(raw_list) == 1:
+        aggregated["raw_usage_metadata"] = raw_list[0]
+    elif len(raw_list) > 1:
+        aggregated["raw_usage_metadata"] = raw_list[-1]
+        aggregated["raw_usage_metadata_attempts"] = raw_list
+
+    return aggregated
+
+
 def generate_structured(
     *,
     api_key: str,
@@ -136,6 +210,7 @@ def generate_structured(
     temperature: float = 0.0,
     max_output_tokens: int = 512,
     client: genai.Client | None = None,
+    on_attempt: Callable[[dict[str, Any]], None] | None = None,
 ) -> LLMResult[TModel]:
     """Call Gemini with JSON schema enforcement, validating with Pydantic and retrying once."""
     from google.genai import types
@@ -171,33 +246,66 @@ def generate_structured(
                 raise ValueError("Gemini returned an empty response body.")
             parsed = schema.model_validate_json(raw_text)
             usage = _extract_token_usage(response)
-            if attempt > 0 and usage:
-                usage["llm_retries"] = attempt
-            attempt_records.append(
-                {
-                    "attempt_number": attempt + 1,
-                    "model": model,
-                    "status": "retried" if attempt > 0 else "success",
-                    "usage": usage,
-                }
+            usage_available = bool(
+                usage
+                and (
+                    usage.get("total_tokens") is not None
+                    or usage.get("prompt_tokens") is not None
+                )
             )
-            return LLMResult(data=parsed, token_usage=usage, attempt_records=attempt_records)
-        except (ValidationError, ValueError, RuntimeError) as exc:
+            att_rec = {
+                "attempt_number": attempt + 1,
+                "model": model,
+                "status": "retried" if attempt > 0 else "success",
+                "usage_available": usage_available,
+                "error_type": None,
+                "error_message": None,
+                "usage": usage or {"llm_calls": 1},
+            }
+            attempt_records.append(att_rec)
+            if on_attempt is not None:
+                on_attempt(att_rec)
+            combined_usage = (
+                _aggregate_attempt_usage(attempt_records)
+                if len(attempt_records) > 1
+                else (usage if usage else {})
+            )
+            if len(attempt_records) == 1 and attempt > 0 and combined_usage:
+                combined_usage["llm_retries"] = attempt
+            return LLMResult(
+                data=parsed,
+                token_usage=combined_usage,
+                attempt_records=attempt_records,
+            )
+        except Exception as exc:  # noqa: BLE001 - capture every Gemini failure & preserve per-attempt usage
             last_error = exc
-            if response is not None:
-                failed_usage = _extract_token_usage(response)
-                if failed_usage:
-                    attempt_records.append(
-                        {
-                            "attempt_number": attempt + 1,
-                            "model": model,
-                            "status": "error",
-                            "usage": failed_usage,
-                        }
-                    )
+            failed_usage = _extract_token_usage(response) if response is not None else {}
+            usage_available = bool(
+                failed_usage
+                and (
+                    failed_usage.get("total_tokens") is not None
+                    or failed_usage.get("prompt_tokens") is not None
+                )
+            )
+            att_rec = {
+                "attempt_number": attempt + 1,
+                "model": model,
+                "status": "error",
+                "usage_available": usage_available,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc)[:300],
+                "usage": failed_usage or {"llm_calls": 1},
+            }
+            attempt_records.append(att_rec)
+            if on_attempt is not None:
+                on_attempt(att_rec)
             logger.warning("Structured LLM call failed (attempt %d/2): %s", attempt + 1, exc)
 
-    raise RuntimeError(f"LLM structured output validation failed after retry: {last_error}")
+    raise LLMGenerationError(
+        f"LLM structured output validation failed after retry: {last_error}",
+        attempt_records=attempt_records,
+        last_error=last_error,
+    )
 
 
 def format_context_block(contexts: list[RetrievedChunk]) -> str:
@@ -227,6 +335,7 @@ def generate_policy_answer(
     api_key: str,
     model: str,
     client: genai.Client | None = None,
+    on_attempt: Callable[[dict[str, Any]], None] | None = None,
 ) -> LLMResult[GeneratedAnswer]:
     """Generate a cited answer strictly from retrieved policy chunks."""
     context_block = format_context_block(contexts)
@@ -245,6 +354,7 @@ def generate_policy_answer(
         temperature=0.0,
         max_output_tokens=640,
         client=client,
+        on_attempt=on_attempt,
     )
 
 

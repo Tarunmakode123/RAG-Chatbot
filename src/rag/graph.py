@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import time
 import uuid
 from datetime import UTC, datetime
@@ -20,7 +21,12 @@ from src.rag.guardrails import (
     run_output_guardrails,
     sanitize_history,
 )
-from src.rag.llm import NOT_FOUND_MESSAGE, generate_policy_answer
+from src.rag.llm import (
+    NOT_FOUND_MESSAGE,
+    LLMGenerationError,
+    _aggregate_attempt_usage,
+    generate_policy_answer,
+)
 from src.rag.logging_utils import (
     configure_langsmith_env,
     flush_langsmith,
@@ -118,6 +124,50 @@ _INT_USAGE_KEYS = {
     "embedding_chars",
 }
 
+_ACTIVE_TELEMETRY: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "brightwave_active_telemetry",
+    default=None,
+)
+
+
+def _record_active_telemetry(
+    *,
+    token_usage_delta: dict[str, Any] | None = None,
+    api_records: list[dict[str, Any]] | None = None,
+    **fields: Any,
+) -> None:
+    """Persist intermediate token usage and API records immediately so downstream errors never lose them."""
+    bag = _ACTIVE_TELEMETRY.get()
+    if bag is None:
+        return
+    if token_usage_delta:
+        bag["token_usage"] = _merge_usage(bag.get("token_usage", {}), token_usage_delta)
+    if api_records:
+        existing: list[dict[str, Any]] = list(bag.get("api_usage_records", []))
+        seen = {
+            (
+                str(r.get("provider") or "google").lower(),
+                str(r.get("request_id") or ""),
+                str(r.get("api_call_type") or "generator"),
+                int(r.get("attempt_number") or 1),
+            )
+            for r in existing
+        }
+        for rec in api_records:
+            key = (
+                str(rec.get("provider") or "google").lower(),
+                str(rec.get("request_id") or ""),
+                str(rec.get("api_call_type") or "generator"),
+                int(rec.get("attempt_number") or 1),
+            )
+            if key not in seen:
+                seen.add(key)
+                existing.append(rec)
+        bag["api_usage_records"] = existing
+    for key, val in fields.items():
+        if val is not None or key == "blocked_reason":
+            bag[key] = val
+
 
 def _merge_usage(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     """Merge token counts across nodes without coercing missing (None) values to zero."""
@@ -137,6 +187,11 @@ def _merge_usage(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
                 merged[key] = prev
             else:
                 merged.setdefault(key, None)
+        elif key == "usage_available":
+            if val is True:
+                merged[key] = True
+            elif key not in merged:
+                merged[key] = bool(val)
         elif val is not None:
             merged[key] = val
     return merged
@@ -152,13 +207,20 @@ def _build_api_usage_record(
     usage: dict[str, Any],
     attempt_number: int = 1,
     request_status: Literal["success", "error", "retried"] = "success",
+    pricing_tier: str = "standard",
+    usage_available: bool | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
 ) -> dict[str, Any]:
     """Build normalized traceable API usage record matching api_usage_records schema."""
     if api_call_type == "embedding":
+        emb_tok = usage.get("embedding_tokens")
+        resolved_avail = (emb_tok is not None) if usage_available is None else bool(usage_available)
         cost_info = calculate_api_call_cost(
             model_name=model,
             api_call_type="embedding",
-            embedding_tokens=usage.get("embedding_tokens"),
+            embedding_tokens=emb_tok,
+            pricing_tier=pricing_tier,
         )
         return {
             "request_id": request_id,
@@ -169,19 +231,30 @@ def _build_api_usage_record(
             "api_call_type": "embedding",
             "attempt_number": attempt_number,
             "request_status": request_status,
+            "usage_available": resolved_avail,
+            "error_type": error_type,
+            "error_message": error_message,
             "raw_usage_metadata": usage.get("embedding_raw_usage_metadata"),
             "normalized_tokens": {
-                "embedding_tokens": usage.get("embedding_tokens"),
-                "token_source": usage.get("token_source"),
+                "embedding_tokens": emb_tok,
+                "token_source": usage.get("token_source") or "unavailable",
                 "embedding_chars": usage.get("embedding_chars"),
             },
             "estimated_cost_usd": cost_info.get("total_cost_usd"),
+            "paid_tier_estimated_cost_usd": cost_info.get("paid_tier_estimated_cost_usd"),
+            "verified_billing_cost_usd": None,
             "cost_status": cost_info.get("cost_status"),
             "pricing_tier": cost_info.get("pricing_tier"),
+            "pricing_effective_date": cost_info.get("effective_date"),
             "timestamp": datetime.now(UTC).isoformat(),
             "sync_source": "gemini_sdk",
         }
 
+    resolved_avail = (
+        usage_available
+        if usage_available is not None
+        else (usage.get("total_tokens") is not None or usage.get("prompt_tokens") is not None)
+    )
     cost_info = calculate_api_call_cost(
         model_name=model,
         api_call_type="generator",
@@ -190,6 +263,7 @@ def _build_api_usage_record(
         reasoning_tokens=usage.get("reasoning_tokens"),
         cached_content_tokens=usage.get("cached_content_tokens"),
         tool_use_prompt_tokens=usage.get("tool_use_prompt_tokens"),
+        pricing_tier=pricing_tier,
     )
     return {
         "request_id": request_id,
@@ -200,6 +274,9 @@ def _build_api_usage_record(
         "api_call_type": "generator",
         "attempt_number": attempt_number,
         "request_status": request_status,
+        "usage_available": bool(resolved_avail),
+        "error_type": error_type,
+        "error_message": error_message,
         "raw_usage_metadata": usage.get("raw_usage_metadata"),
         "normalized_tokens": {
             "prompt_tokens": usage.get("prompt_tokens"),
@@ -212,8 +289,11 @@ def _build_api_usage_record(
             "candidates_tokens_details": usage.get("candidates_tokens_details"),
         },
         "estimated_cost_usd": cost_info.get("total_cost_usd"),
+        "paid_tier_estimated_cost_usd": cost_info.get("paid_tier_estimated_cost_usd"),
+        "verified_billing_cost_usd": None,
         "cost_status": cost_info.get("cost_status"),
         "pricing_tier": cost_info.get("pricing_tier"),
+        "pricing_effective_date": cost_info.get("effective_date"),
         "timestamp": datetime.now(UTC).isoformat(),
         "sync_source": "gemini_sdk",
     }
@@ -292,6 +372,12 @@ def build_rag_graph(
             hit = active_cache.lookup_exact(result.sanitized_question)
             if hit is not None:
                 merged_flags.append("cache_hit")
+                _record_active_telemetry(
+                    token_usage_delta=result.token_usage,
+                    cache_status="exact",
+                    flags=merged_flags,
+                    blocked_reason=None,
+                )
                 _attach_span_metadata({"cache_status": "exact", "flags": merged_flags})
                 return {
                     "question": result.sanitized_question,
@@ -306,6 +392,12 @@ def build_rag_graph(
                     "cache_status": "exact",
                 }
 
+        _record_active_telemetry(
+            token_usage_delta=result.token_usage,
+            flags=merged_flags,
+            blocked_reason=result.blocked_reason,
+            cache_status="miss",
+        )
         _attach_span_metadata(
             {
                 "flags": merged_flags,
@@ -348,23 +440,70 @@ def build_rag_graph(
 
         api_key = cfg.require_api_key()
         embed_model = cfg.require_embed_model()
-        query_vec, raw_embed_usage = embed_query_with_usage(
-            retrieval_query,
-            api_key=api_key,
-            model=embed_model,
-            client=genai_client,
-        )
-        embed_usage = _merge_usage(state.get("token_usage", {}), raw_embed_usage)
-        records = list(state.get("api_usage_records", []))
-        records.append(
-            _build_api_usage_record(
-                request_id=state.get("request_id") or str(uuid.uuid4()),
-                user_id=state.get("user_hash") or "anonymous",
-                conversation_id=state.get("conversation_id"),
+        req_id = state.get("request_id") or str(uuid.uuid4())
+        u_id = state.get("user_hash") or "anonymous"
+        conv_id = state.get("conversation_id")
+
+        try:
+            query_vec, raw_embed_usage = embed_query_with_usage(
+                retrieval_query,
+                api_key=api_key,
+                model=embed_model,
+                client=genai_client,
+            )
+        except Exception as exc:
+            failed_emb_usage = {
+                "embedding_calls": 1,
+                "embedding_tokens": None,
+                "token_source": "unavailable",
+                "embedding_chars": len(retrieval_query),
+            }
+            failed_emb_rec = _build_api_usage_record(
+                request_id=req_id,
+                user_id=u_id,
+                conversation_id=conv_id,
                 model=embed_model,
                 api_call_type="embedding",
-                usage=raw_embed_usage,
+                usage=failed_emb_usage,
+                attempt_number=1,
+                request_status="error",
+                pricing_tier=cfg.gemini_pricing_tier,
+                usage_available=False,
+                error_type=type(exc).__name__,
+                error_message=str(exc)[:300],
             )
+            _record_active_telemetry(
+                token_usage_delta=failed_emb_usage,
+                api_records=[failed_emb_rec],
+                embed_model=embed_model,
+            )
+            _attach_span_metadata(
+                {
+                    "embed_model": embed_model,
+                    "embedding_calls": 1,
+                    "embedding_tokens": None,
+                    "token_source": "unavailable",
+                    "error_type": type(exc).__name__,
+                }
+            )
+            raise
+
+        embed_usage = _merge_usage(state.get("token_usage", {}), raw_embed_usage)
+        emb_record = _build_api_usage_record(
+            request_id=req_id,
+            user_id=u_id,
+            conversation_id=conv_id,
+            model=embed_model,
+            api_call_type="embedding",
+            usage=raw_embed_usage,
+            pricing_tier=cfg.gemini_pricing_tier,
+        )
+        records = list(state.get("api_usage_records", []))
+        records.append(emb_record)
+        _record_active_telemetry(
+            token_usage_delta=raw_embed_usage,
+            api_records=[emb_record],
+            embed_model=embed_model,
         )
 
         # Tier-2 Pinecone Semantic Cache lookup for clean single-turn queries.
@@ -373,6 +512,7 @@ def build_rag_graph(
             if sem_hit is not None:
                 if "cache_hit" not in flags:
                     flags.append("cache_hit")
+                _record_active_telemetry(cache_status="semantic", flags=flags)
                 _attach_span_metadata(
                     {
                         "cache_status": "semantic",
@@ -459,6 +599,7 @@ def build_rag_graph(
             "kept_chunks": len(pruned),
             "raw_chunks": len(raw_contexts),
         }
+        _record_active_telemetry(retrieval_stats=stats, flags=flags)
         _attach_span_metadata(
             {
                 **stats,
@@ -488,15 +629,58 @@ def build_rag_graph(
             and len(distinct_files) == 1
         )
         llm_model = cfg.gemini_fast_model.strip() if use_fast else cfg.require_llm_model()
+        req_id = state.get("request_id") or str(uuid.uuid4())
+        u_id = state.get("user_hash") or "anonymous"
+        conv_id = state.get("conversation_id")
 
-        llm_result = generate_policy_answer(
-            question=question,
-            contexts=contexts,
-            history=history,
-            api_key=api_key,
-            model=llm_model,
-            client=genai_client,
-        )
+        def _convert_attempt(att: dict[str, Any]) -> dict[str, Any]:
+            return _build_api_usage_record(
+                request_id=req_id,
+                user_id=u_id,
+                conversation_id=conv_id,
+                model=str(att.get("model") or llm_model),
+                api_call_type="generator",
+                usage=att.get("usage") or {},
+                attempt_number=int(att.get("attempt_number") or 1),
+                request_status=att.get("status") or "success",
+                pricing_tier=cfg.gemini_pricing_tier,
+                usage_available=att.get("usage_available"),
+                error_type=att.get("error_type"),
+                error_message=att.get("error_message"),
+            )
+
+        def _on_attempt(att: dict[str, Any]) -> None:
+            rec = _convert_attempt(att)
+            _record_active_telemetry(api_records=[rec], model_used=llm_model)
+
+        try:
+            llm_result = generate_policy_answer(
+                question=question,
+                contexts=contexts,
+                history=history,
+                api_key=api_key,
+                model=llm_model,
+                client=genai_client,
+                on_attempt=_on_attempt,
+            )
+        except LLMGenerationError as exc:
+            failed_agg = _aggregate_attempt_usage(exc.attempt_records)
+            failed_records = [_convert_attempt(att) for att in exc.attempt_records]
+            _record_active_telemetry(
+                token_usage_delta=failed_agg,
+                api_records=failed_records,
+                model_used=llm_model,
+            )
+            _attach_span_metadata(
+                {
+                    "llm_model": llm_model,
+                    "token_usage": failed_agg,
+                    "api_usage_records": failed_records,
+                    "error_type": type(exc.last_error).__name__ if exc.last_error else type(exc).__name__,
+                }
+            )
+            raise
+
         flags = list(state.get("flags", []))
         if use_fast:
             flags.append("fast_model_routed")
@@ -508,25 +692,11 @@ def build_rag_graph(
 
         usage = _merge_usage(state.get("token_usage", {}), llm_result.token_usage)
         records = list(state.get("api_usage_records", []))
-        req_id = state.get("request_id") or str(uuid.uuid4())
-        u_id = state.get("user_hash") or "anonymous"
-        conv_id = state.get("conversation_id")
+        new_gen_records: list[dict[str, Any]] = []
         if llm_result.attempt_records:
-            for att in llm_result.attempt_records:
-                records.append(
-                    _build_api_usage_record(
-                        request_id=req_id,
-                        user_id=u_id,
-                        conversation_id=conv_id,
-                        model=llm_model,
-                        api_call_type="generator",
-                        usage=att["usage"],
-                        attempt_number=int(att["attempt_number"]),
-                        request_status=att["status"],
-                    )
-                )
+            new_gen_records = [_convert_attempt(att) for att in llm_result.attempt_records]
         elif llm_result.token_usage:
-            records.append(
+            new_gen_records = [
                 _build_api_usage_record(
                     request_id=req_id,
                     user_id=u_id,
@@ -534,8 +704,16 @@ def build_rag_graph(
                     model=llm_model,
                     api_call_type="generator",
                     usage=llm_result.token_usage,
+                    pricing_tier=cfg.gemini_pricing_tier,
                 )
-            )
+            ]
+        records.extend(new_gen_records)
+        _record_active_telemetry(
+            token_usage_delta=llm_result.token_usage,
+            api_records=new_gen_records,
+            model_used=llm_model,
+            flags=flags,
+        )
         _attach_span_metadata(
             {
                 "llm_model": llm_model,
@@ -587,8 +765,13 @@ def build_rag_graph(
             "flags": merged_flags,
             "token_usage": usage,
         }
+        if result.token_usage:
+            _record_active_telemetry(token_usage_delta=result.token_usage, flags=merged_flags)
+        else:
+            _record_active_telemetry(flags=merged_flags)
         if not result.citation_valid:
             updates["blocked_reason"] = "output_guardrail_fallback"
+            _record_active_telemetry(blocked_reason="output_guardrail_fallback")
         _attach_span_metadata({"flags": merged_flags, "citation_valid": result.citation_valid})
         return updates
 
@@ -737,6 +920,18 @@ def run_pipeline(
     fallback_req_id = request_id or str(uuid.uuid4())
     start = time.perf_counter()
     run_tags = [f"env:{cfg.app_env}"] + list(extra_tags or [])
+    telemetry: dict[str, Any] = {
+        "request_id": fallback_req_id,
+        "conversation_id": conversation_id,
+        "token_usage": {},
+        "api_usage_records": [],
+        "retrieval_stats": {},
+        "flags": list(pre_flags),
+        "blocked_reason": None,
+        "cache_status": "miss",
+        "model_used": cfg.gemini_model,
+        "embed_model": cfg.gemini_embed_model,
+    }
 
     @traceable(
         name="brightwave_rag_chat",
@@ -756,6 +951,7 @@ def run_pipeline(
                     "app_env": cfg.app_env,
                     "llm_model": cfg.gemini_model,
                     "embed_model": cfg.gemini_embed_model,
+                    "pricing_tier": cfg.gemini_pricing_tier,
                     "top_k": cfg.top_k,
                     "similarity_threshold": cfg.similarity_threshold,
                     "request_id": request_id or run_id,
@@ -763,36 +959,57 @@ def run_pipeline(
                 }
             )
         effective_request_id = request_id or run_id or fallback_req_id
-        result_state: GraphState = graph.invoke(
-            {
-                "question": payload["question"],
-                "history": clean_history,
-                "pii_found": pre_pii_found,
-                "flags": pre_flags,
-                "request_id": effective_request_id,
-                "conversation_id": conversation_id,
-                "user_hash": user_hash,
-                "api_usage_records": [],
-            }
-        )
-        if current_run is not None:
-            current_run.add_metadata(
+        telemetry["request_id"] = effective_request_id
+        result_state: GraphState = {}
+        try:
+            result_state = graph.invoke(
                 {
+                    "question": payload["question"],
+                    "history": clean_history,
+                    "pii_found": pre_pii_found,
+                    "flags": pre_flags,
                     "request_id": effective_request_id,
-                    **({"conversation_id": conversation_id} if conversation_id else {}),
-                    "token_usage": result_state.get("token_usage", {}),
-                    "api_usage_records": result_state.get("api_usage_records", []),
-                    "retrieval_stats": result_state.get("retrieval_stats", {}),
-                    "source_count": len(result_state.get("sources", [])),
-                    "flags": result_state.get("flags", []),
-                    "blocked_reason": result_state.get("blocked_reason"),
-                    "cache_status": result_state.get("cache_status", "miss"),
-                    "model_used": result_state.get("model_used", cfg.gemini_model),
-                    **({"user_hash": user_hash} if user_hash else {}),
+                    "conversation_id": conversation_id,
+                    "user_hash": user_hash,
+                    "api_usage_records": [],
                 }
             )
-        return result_state
+            return result_state
+        finally:
+            if current_run is not None:
+                final_token_usage = result_state.get("token_usage") or telemetry.get("token_usage", {})
+                final_api_records = (
+                    result_state.get("api_usage_records") or telemetry.get("api_usage_records", [])
+                )
+                current_run.add_metadata(
+                    {
+                        "request_id": effective_request_id,
+                        **({"conversation_id": conversation_id} if conversation_id else {}),
+                        "embed_model": telemetry.get("embed_model", cfg.gemini_embed_model),
+                        "pricing_tier": cfg.gemini_pricing_tier,
+                        "token_usage": final_token_usage,
+                        "api_usage_records": final_api_records,
+                        "retrieval_stats": (
+                            result_state.get("retrieval_stats") or telemetry.get("retrieval_stats", {})
+                        ),
+                        "source_count": len(result_state.get("sources", [])),
+                        "flags": result_state.get("flags") or telemetry.get("flags", []),
+                        "blocked_reason": (
+                            result_state.get("blocked_reason")
+                            if "blocked_reason" in result_state
+                            else telemetry.get("blocked_reason")
+                        ),
+                        "cache_status": (
+                            result_state.get("cache_status") or telemetry.get("cache_status", "miss")
+                        ),
+                        "model_used": (
+                            result_state.get("model_used") or telemetry.get("model_used", cfg.gemini_model)
+                        ),
+                        **({"user_hash": user_hash} if user_hash else {}),
+                    }
+                )
 
+    ctx_token = _ACTIVE_TELEMETRY.set(telemetry)
     try:
         tracing_enabled = bool(cfg.langsmith_tracing and cfg.langsmith_api_key)
         with tracing_context(
@@ -802,7 +1019,22 @@ def run_pipeline(
             tags=run_tags,
         ):
             final_state = _invoke_traced(pre_input)
+    except Exception as exc:
+        try:
+            setattr(
+                exc,
+                "_rag_telemetry",
+                {
+                    "request_id": telemetry.get("request_id", fallback_req_id),
+                    "token_usage": telemetry.get("token_usage", {}),
+                    "api_usage_records": telemetry.get("api_usage_records", []),
+                },
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     finally:
+        _ACTIVE_TELEMETRY.reset(ctx_token)
         flush_langsmith(ls_client)
 
     latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
@@ -821,5 +1053,6 @@ def run_pipeline(
             "api_usage_records": final_state.get("api_usage_records", []),
             "cache_status": final_state.get("cache_status", "miss"),
             "model_used": final_state.get("model_used", cfg.gemini_model),
+            "pricing_tier": cfg.gemini_pricing_tier,
         },
     )

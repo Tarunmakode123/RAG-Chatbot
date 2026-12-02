@@ -340,12 +340,15 @@ def test_scenario_5_multiple_queries_exact_averages() -> None:
 
 
 def test_scenario_6_pricing_catalog_cached_and_no_reasoning_double_charge() -> None:
-    flash = get_model_pricing("gemini-2.5-flash")
+    flash = get_model_pricing("gemini-2.5-flash", pricing_tier="standard")
     assert flash is not None
     assert flash.provider == "google"
+    assert flash.input_price_per_1m == 0.30
+    assert flash.output_price_per_1m == 2.50
+    assert flash.cached_input_price_per_1m == 0.03
 
-    # Non-cached input: 544 - 200 = 344 @ 0.15/1M; Cached: 200 @ 0.0375/1M
-    # Output + Reasoning: (61 + 90) = 151 billed ONCE @ 0.60/1M
+    # Non-cached input: 544 - 200 = 344 @ 0.30/1M; Cached: 200 @ 0.03/1M
+    # Output + Reasoning: (61 + 90) = 151 billed ONCE @ 2.50/1M
     gen_cost = calculate_api_call_cost(
         model_name="gemini-2.5-flash",
         api_call_type="generator",
@@ -353,15 +356,34 @@ def test_scenario_6_pricing_catalog_cached_and_no_reasoning_double_charge() -> N
         visible_output_tokens=61,
         reasoning_tokens=90,
         cached_content_tokens=200,
+        pricing_tier="standard",
     )
     assert gen_cost["cost_status"] == "complete"
+    assert gen_cost["pricing_tier"] == "standard"
+    assert gen_cost["effective_date"] == "2025-06-17"
+    assert gen_cost["verified_billing_cost_usd"] is None
     assert gen_cost["billable_non_cached_input_tokens"] == 344
     assert gen_cost["billable_cached_input_tokens"] == 200
     assert gen_cost["billable_output_tokens"] == 151
-    expected_in = (344 / 1_000_000) * 0.15 + (200 / 1_000_000) * 0.0375
-    expected_out = (151 / 1_000_000) * 0.60
+    expected_in = (344 / 1_000_000) * 0.30 + (200 / 1_000_000) * 0.03
+    expected_out = (151 / 1_000_000) * 2.50
     assert gen_cost["generator_input_cost_usd"] == round(expected_in, 8)
     assert gen_cost["generator_output_cost_usd"] == round(expected_out, 8)
+
+    # Free tier actual expenditure must be $0.0 while separately preserving Standard Paid counterfactual
+    free_cost = calculate_api_call_cost(
+        model_name="gemini-2.5-flash",
+        api_call_type="generator",
+        prompt_tokens=544,
+        visible_output_tokens=61,
+        reasoning_tokens=90,
+        cached_content_tokens=200,
+        pricing_tier="free",
+    )
+    assert free_cost["pricing_tier"] == "free"
+    assert free_cost["total_cost_usd"] == 0.0
+    assert free_cost["verified_billing_cost_usd"] is None
+    assert free_cost["paid_tier_estimated_cost_usd"] == round(expected_in + expected_out, 8)
 
     # Model where reasoning is already included inside visible output -> never charge reasoning twice
     included_pricing = ModelPricing(
@@ -542,3 +564,311 @@ def test_embed_query_with_usage_tracks_count_tokens() -> None:
     assert usage["embedding_calls"] == 1
     assert usage["embedding_tokens"] == 11
     assert usage["token_source"] == "gemini_count_tokens"
+
+
+def _make_captured_ls_client(monkeypatch):
+    """Create an offline LangSmith Client recording root & child runs created during run_pipeline."""
+    from langsmith import Client
+    from src.rag.logging_utils import sanitize_langsmith_payload
+
+    runs_by_id: dict[str, dict[str, object]] = {}
+
+    def _create_run(self, **kw: object) -> None:
+        rid = str(kw.get("id"))
+        runs_by_id[rid] = dict(kw)
+
+    def _update_run(self, run_id: object, *args: object, **kw: object) -> None:
+        rid = str(run_id)
+        existing = runs_by_id.setdefault(rid, {"id": rid})
+        for key, val in kw.items():
+            if key == "extra" and isinstance(val, dict) and isinstance(existing.get("extra"), dict):
+                merged_extra = dict(existing["extra"])  # type: ignore[arg-type]
+                if isinstance(val.get("metadata"), dict) and isinstance(merged_extra.get("metadata"), dict):
+                    merged_meta = dict(merged_extra["metadata"])
+                    merged_meta.update(val["metadata"])
+                    merged_extra["metadata"] = merged_meta
+                else:
+                    merged_extra.update(val)
+                existing["extra"] = merged_extra
+            else:
+                existing[key] = val
+
+    def _multipart_ingest(self, *args: object, **kw: object) -> None:
+        for batch_key in ("create", "update"):
+            items = kw.get(batch_key) or []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                rid = str(item.get("id"))
+                if batch_key == "create":
+                    _create_run(self, **item)
+                else:
+                    _update_run(self, rid, **item)
+
+    real_ls = Client(
+        api_key="ls-test-key",
+        auto_batch_tracing=False,
+        info={},
+        anonymizer=sanitize_langsmith_payload,
+        hide_inputs=sanitize_langsmith_payload,
+        hide_outputs=sanitize_langsmith_payload,
+    )
+    monkeypatch.setattr(Client, "create_run", _create_run)
+    monkeypatch.setattr(Client, "update_run", _update_run)
+    monkeypatch.setattr(Client, "multipart_ingest", _multipart_ingest)
+    monkeypatch.setattr(Client, "flush", lambda self: None)
+    monkeypatch.setattr("src.rag.graph.get_langsmith_client", lambda cfg: real_ls)
+    return runs_by_id
+
+
+def _mock_retriever(score: float = 0.88):
+    import httpx
+    from src.rag.retriever import PineconeRetriever
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "matches": [
+                    {
+                        "id": "Brightwave_HR_Policy_Handbook.pdf::p3::c0",
+                        "score": score,
+                        "metadata": {
+                            "source_file": "Brightwave_HR_Policy_Handbook.pdf",
+                            "page": 3,
+                            "text": "Employees receive 12 casual leave days per year.",
+                        },
+                    }
+                ]
+            },
+        )
+
+    return PineconeRetriever(
+        pinecone_api_key="pc-test",
+        index_host="https://example-index.svc.pinecone.io",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+def _ns_run_from_dict(raw: dict[str, object]) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=raw.get("id"),
+        url="",
+        start_time=raw.get("start_time"),
+        end_time=raw.get("end_time"),
+        error=raw.get("error"),
+        tags=raw.get("tags") or [],
+        feedback_stats={},
+        extra=raw.get("extra") or {},
+        outputs=raw.get("outputs") or {},
+        prompt_tokens=None,
+        completion_tokens=None,
+        total_tokens=None,
+    )
+
+
+def test_scenario_a_through_g_telemetry_pricing_and_langsmith(monkeypatch) -> None:
+    import json
+    import pytest
+    from src.rag.cache import TwoTierSemanticCache
+    from src.rag.graph import run_pipeline
+    from src.rag.llm import LLMGenerationError
+
+    settings_free = Settings(
+        _env_file=None,
+        GOOGLE_API_KEY="g-test",
+        GEMINI_MODEL="gemini-2.5-flash",
+        GEMINI_EMBED_MODEL="gemini-embedding-001",
+        PINECONE_API_KEY="pc-test",
+        PINECONE_INDEX_HOST="https://example-index.svc.pinecone.io",
+        SIMILARITY_THRESHOLD=0.5,
+        ENABLE_SEMANTIC_CACHE=False,
+        LANGSMITH_TRACING=True,
+        LANGSMITH_API_KEY="ls-test-key",
+        GEMINI_PRICING_TIER="free",
+    )
+
+    # Scenario A: Successful request -> embedding(14) + generator(703) = 717 RAG tokens
+    class OkModels:
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=14)
+
+        def generate_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "answer": "12 days [Brightwave_HR_Policy_Handbook.pdf p.3].",
+                        "found_in_context": True,
+                    }
+                ),
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=628,
+                    candidates_token_count=43,
+                    thoughts_token_count=32,
+                    total_token_count=703,
+                ),
+            )
+
+    res_a = run_pipeline(
+        "How many casual leave days?",
+        settings=settings_free,
+        retriever=_mock_retriever(),
+        genai_client=SimpleNamespace(models=OkModels()),  # type: ignore[arg-type]
+        conversation_id="conv-a",
+        request_id="req-a",
+    )
+    assert res_a.metadata["token_usage"]["total_tokens"] == 703
+    assert res_a.metadata["token_usage"]["embedding_tokens"] == 14
+    assert len(res_a.metadata["api_usage_records"]) == 2
+    norm_a = merge_and_deduplicate_runs([], res_a.metadata["api_usage_records"], settings=settings_free)
+    sum_a = summarize_normalized_runs(norm_a, pricing_tier="free")
+    assert sum_a["total_generator_tokens"] == 703
+    assert sum_a["embedding_tokens"] == 14
+    assert sum_a["total_rag_tokens"] == 717
+    assert sum_a["reconciliation"]["status"] == "matched"
+    # Scenario E (Free vs Standard Paid independently)
+    assert sum_a["estimated_cost_usd"] == 0.0
+    assert sum_a["verified_billing_cost_usd"] is None
+    assert sum_a["paid_tier_estimated_cost_usd"] == 0.000378  # 14*0.15 + 628*0.30 + 75*2.50 per 1M
+    sum_a_paid = summarize_normalized_runs(norm_a, pricing_tier="standard")
+    assert sum_a_paid["estimated_cost_usd"] == 0.000378
+
+    # Scenario B: Gemini returns token usage, then downstream stage (semantic cache store) fails!
+    runs_b = _make_captured_ls_client(monkeypatch)
+
+    class FailingCache(TwoTierSemanticCache):
+        def store(self, **kwargs: object) -> None:
+            raise RuntimeError("Upstash Redis write timeout")
+
+    with pytest.raises(RuntimeError, match="Redis write timeout"):
+        run_pipeline(
+            "How many casual leave days?",
+            settings=settings_free.model_copy(update={"ENABLE_SEMANTIC_CACHE": True}),
+            retriever=_mock_retriever(),
+            genai_client=SimpleNamespace(models=OkModels()),  # type: ignore[arg-type]
+            semantic_cache=FailingCache(cache_version="v2"),
+            conversation_id="conv-b",
+            request_id="req-b",
+        )
+    root_b_raw = next(r for r in runs_b.values() if r.get("name") == "brightwave_rag_chat")
+    assert root_b_raw.get("error")
+    root_b_ns = _ns_run_from_dict(root_b_raw)
+    norm_b = merge_and_deduplicate_runs([root_b_ns], settings=settings_free)
+    sum_b = summarize_normalized_runs(norm_b, pricing_tier="standard")
+    assert sum_b["total_user_queries"] == 1
+    assert sum_b["total_successful_requests"] == 0
+    assert sum_b["total_failed_requests"] == 1
+    assert sum_b["embedding_tokens"] == 14
+    assert sum_b["total_generator_tokens"] == 703
+    assert sum_b["total_rag_tokens"] == 717
+    assert sum_b["reconciliation"]["status"] == "matched"
+
+    # Scenario C: Gemini fails BEFORE returning usage_metadata -> marked unavailable, zero fabrication
+    runs_c = _make_captured_ls_client(monkeypatch)
+
+    class PreResponseFailModels:
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=14)
+
+        def generate_content(self, **kwargs: object) -> object:
+            raise ConnectionError("503 Gemini upstream timeout")
+
+    with pytest.raises(LLMGenerationError) as exc_c:
+        run_pipeline(
+            "What is the IT password rule?",
+            settings=settings_free,
+            retriever=_mock_retriever(),
+            genai_client=SimpleNamespace(models=PreResponseFailModels()),  # type: ignore[arg-type]
+            conversation_id="conv-c",
+            request_id="req-c",
+        )
+    assert len(exc_c.value.attempt_records) == 2
+    assert exc_c.value.attempt_records[0]["usage_available"] is False
+    assert exc_c.value.attempt_records[0]["error_type"] == "ConnectionError"
+    root_c_raw = next(r for r in runs_c.values() if r.get("name") == "brightwave_rag_chat")
+    norm_c = merge_and_deduplicate_runs([_ns_run_from_dict(root_c_raw)], settings=settings_free)
+    sum_c = summarize_normalized_runs(norm_c, pricing_tier="standard")
+    assert sum_c["total_user_queries"] == 1
+    assert sum_c["total_failed_requests"] == 1
+    assert sum_c["total_generator_api_calls"] == 2
+    assert sum_c["llm_retries"] == 1
+    assert sum_c["generator_metadata_complete"] is False
+    assert sum_c["reconciliation"]["status"] == "incomplete_metadata"
+    assert sum_c["reconciliation"]["api_reported_total"] is None
+    assert sum_c["cost_status"] == "incomplete_metadata"
+    assert sum_c["generator_input_cost_usd"] is None
+
+    # Scenario D + G: Retry (Attempt 1 fails with usage, Attempt 2 succeeds) + LangSmith dedup
+    runs_d = _make_captured_ls_client(monkeypatch)
+
+    class RetryModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def embed_content(self, **kwargs: object) -> object:
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0])])
+
+        def count_tokens(self, **kwargs: object) -> object:
+            return SimpleNamespace(total_tokens=14)
+
+        def generate_content(self, **kwargs: object) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    text='{"answer": "truncated...',
+                    usage_metadata=SimpleNamespace(
+                        prompt_token_count=500,
+                        candidates_token_count=100,
+                        thoughts_token_count=40,
+                        total_token_count=640,
+                    ),
+                )
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "answer": "12 days [Brightwave_HR_Policy_Handbook.pdf p.3].",
+                        "found_in_context": True,
+                    }
+                ),
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=500,
+                    candidates_token_count=40,
+                    thoughts_token_count=20,
+                    total_token_count=560,
+                ),
+            )
+
+    res_d = run_pipeline(
+        "Casual leave?",
+        settings=settings_free,
+        retriever=_mock_retriever(),
+        genai_client=SimpleNamespace(models=RetryModels()),  # type: ignore[arg-type]
+        conversation_id="conv-d",
+        request_id="req-d",
+    )
+    gen_recs = [r for r in res_d.metadata["api_usage_records"] if r["api_call_type"] == "generator"]
+    assert [r["attempt_number"] for r in gen_recs] == [1, 2]
+    assert [r["request_status"] for r in gen_recs] == ["error", "retried"]
+    root_d_raw = next(r for r in runs_d.values() if r.get("name") == "brightwave_rag_chat")
+    # Merge LangSmith trace + duplicate direct Gemini SDK records + failed Scenario B run
+    merged_dg = merge_and_deduplicate_runs(
+        [_ns_run_from_dict(root_d_raw), _ns_run_from_dict(root_b_raw)],
+        res_d.metadata["api_usage_records"] + root_b_raw["extra"]["metadata"]["api_usage_records"],  # type: ignore[index]
+        settings=settings_free,
+    )
+    sum_dg = summarize_normalized_runs(merged_dg, pricing_tier="standard")
+    assert sum_dg["total_user_queries"] == 2
+    assert sum_dg["total_successful_requests"] == 1
+    assert sum_dg["total_failed_requests"] == 1
+    assert sum_dg["total_embedding_api_calls"] == 2
+    assert sum_dg["total_generator_api_calls"] == 3  # 2 attempts on req-d + 1 on req-b
+    assert sum_dg["llm_retries"] == 1
+    assert sum_dg["total_generator_tokens"] == 640 + 560 + 703
+    assert sum_dg["embedding_tokens"] == 28
+    assert sum_dg["reconciliation"]["status"] == "matched"

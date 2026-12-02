@@ -3,8 +3,10 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from src.rag.pricing import normalize_pricing_tier
 
 _PLACEHOLDER_PREFIXES = ("your-", "changeme", "placeholder", "https://your-")
 
@@ -67,8 +69,23 @@ class Settings(BaseSettings):
     langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
     langsmith_project: str = Field(default="brightwave-rag-dev", alias="LANGSMITH_PROJECT")
-    gemini_input_cost_per_1m: float = Field(default=0.15, alias="GEMINI_INPUT_COST_PER_1M")
-    gemini_output_cost_per_1m: float = Field(default=0.60, alias="GEMINI_OUTPUT_COST_PER_1M")
+    gemini_pricing_tier: str = Field(default="free", alias="GEMINI_PRICING_TIER")
+    gemini_input_cost_per_1m: float | None = Field(default=None, alias="GEMINI_INPUT_COST_PER_1M")
+    gemini_output_cost_per_1m: float | None = Field(default=None, alias="GEMINI_OUTPUT_COST_PER_1M")
+    gemini_cached_input_cost_per_1m: float | None = Field(
+        default=None, alias="GEMINI_CACHED_INPUT_COST_PER_1M"
+    )
+    gemini_embed_cost_per_1m: float | None = Field(default=None, alias="GEMINI_EMBED_COST_PER_1M")
+
+    @field_validator("gemini_pricing_tier", mode="before")
+    @classmethod
+    def _validate_pricing_tier(cls, value: str | None) -> str:
+        tier = normalize_pricing_tier(value)
+        if tier not in {"free", "standard"}:
+            raise ValueError(
+                f"Unsupported GEMINI_PRICING_TIER={value!r}. Expected 'free' or 'standard'."
+            )
+        return tier
 
     @property
     def cors_origins_list(self) -> list[str]:
