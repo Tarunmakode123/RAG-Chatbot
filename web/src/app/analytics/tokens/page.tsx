@@ -1,10 +1,9 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft, CheckCircle2, AlertTriangle, Coins, DollarSign, ExternalLink,
-  ChevronDown, Activity, Database, ReceiptText, BarChart3, Info,
+  ArrowLeft, ExternalLink, ChevronDown, Activity, Info,
 } from "lucide-react";
 import { useAnalytics } from "@/context/AnalyticsContext";
 import type { RecentRun } from "@/types/analytics";
@@ -141,7 +140,7 @@ export default function TokensAnalyticsPage() {
   const pricing = Object.values(data?.pricing_catalog ?? {});
   const visibleRuns = showAllRuns ? runs : runs.slice(0, 8);
 
-  const costRows = useMemo(() => models.filter((m) => m.estimated_cost_usd !== null && m.estimated_cost_usd !== undefined), [models]);
+  const costRows = models.filter((m) => m.estimated_cost_usd !== null && m.estimated_cost_usd !== undefined);
   const maxModelCost = Math.max(0, ...costRows.map((m) => m.estimated_cost_usd ?? 0));
 
   return (
@@ -242,7 +241,7 @@ export default function TokensAnalyticsPage() {
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
             <div className="flex items-center justify-between gap-2"><h4 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">Generator token reconciliation</h4><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${reconciliationStatus === "matched" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300" : reconciliationStatus === "mismatched" ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"}`}>{reconciliationStatus.replaceAll("_", " ")}</span></div>
-            <dl className="mt-3 space-y-2 text-xs">{[["Gemini reported total", reconciliation?.api_reported_total],["Locally calculated total",reconciliation?.locally_calculated_total],["Difference",reconciliation?.difference]].map(([label,value]) => <div key={String(label)} className="flex justify-between gap-3"><dt className="text-slate-500">{label}</dt><dd className="font-mono font-semibold">{fmtInt(value as number | null)}</dd></div>)}</dl>
+            <dl className="mt-3 space-y-2 text-xs">{[["Gemini reported total", reconciliation?.api_reported_total],["Locally calculated total",reconciliation?.locally_calculated_total],["Difference",reconciliation?.difference]].map(([label,value]) => <div key={String(label)} className="flex justify-between gap-3"><dt className="text-slate-500">{label}</dt><dd className="font-mono font-semibold">{fmtInt(value == null ? null : Number(value))}</dd></div>)}</dl>
             <p className="mt-3 text-[11px] leading-5 text-slate-500">Embedding tokens are excluded. Missing component metadata remains incomplete rather than being inferred.</p>
             {reconciliation?.requests && reconciliation.requests.length > 0 && <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-[11px]"><thead><tr className="text-slate-500"><th className="py-2">Request</th><th>API total</th><th>Local</th><th>Status</th></tr></thead><tbody>{reconciliation.requests.map((row) => <tr key={row.request_id} className="border-t border-slate-100 dark:border-slate-800"><td className="py-2 font-mono">{row.request_id.slice(0,8)}</td><td>{fmtInt(row.api_reported_total)}</td><td>{fmtInt(row.locally_calculated_total)}</td><td>{row.status.replaceAll("_"," ")}</td></tr>)}</tbody></table></div>}
           </div>
