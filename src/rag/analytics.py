@@ -1420,9 +1420,19 @@ def summarize_normalized_runs(
                 )
             )
 
-    cost_per_1k: float | None = (
-        round((est_cost / distinct_queries) * 1000.0, 4)
+    cost_per_query: float | None = (
+        round(est_cost / distinct_queries, 8)
         if (distinct_queries > 0 and est_cost is not None)
+        else None
+    )
+    cost_per_successful_query: float | None = (
+        round(est_cost / successful_requests, 8)
+        if (successful_requests > 0 and est_cost is not None)
+        else None
+    )
+    cost_per_1k: float | None = (
+        round(cost_per_query * 1000.0, 4)
+        if cost_per_query is not None
         else None
     )
 
@@ -1470,6 +1480,7 @@ def summarize_normalized_runs(
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
+        "latency_p99_ms": _percentile(latencies, 99),
         "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
 
@@ -1524,6 +1535,9 @@ def summarize_normalized_runs(
         "paid_tier_estimated_cost_usd": paid_est_cost,
         "verified_billing_cost_usd": None,
         "cost_per_1k_queries_usd": cost_per_1k,
+        "cost_per_query_usd": cost_per_query,
+        # Includes all recorded request spend (including failed attempts) divided by successful answers.
+        "cost_per_successful_query_usd": cost_per_successful_query,
 
         # Safety & RAG quality fields (used by sibling dashboard modules)
         "error_count": failed_requests,

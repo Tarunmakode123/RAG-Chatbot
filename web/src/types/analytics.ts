@@ -46,6 +46,7 @@ export interface SummaryMetrics {
   latency_min_ms?: number;
   latency_p50_ms: number;
   latency_p95_ms: number;
+  latency_p99_ms?: number | null;
   latency_max_ms?: number;
   avg_latency_ms: number;
   embedding_tokens: number | null;
@@ -94,6 +95,8 @@ export interface SummaryMetrics {
   paid_tier_estimated_cost_usd?: number | null;
   verified_billing_cost_usd?: number | null;
   cost_per_1k_queries_usd: number | null;
+  cost_per_query_usd?: number | null;
+  cost_per_successful_query_usd?: number | null;
   error_count?: number;
   error_rate: number;
   guardrail_block_count: number;

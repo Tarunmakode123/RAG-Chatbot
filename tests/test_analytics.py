@@ -1083,3 +1083,39 @@ def test_incomplete_embedding_and_cost_totals_are_not_reported_as_complete() -> 
     assert summary["estimated_cost_usd"] is None
     assert summary["paid_tier_estimated_cost_usd"] is None
     assert summary["cost_status"] == "incomplete_metadata"
+
+
+def test_cost_per_query_and_successful_query_metrics() -> None:
+    records = [
+        {
+            "request_id": "success-1",
+            "llm_calls": 1,
+            "embedding_calls": 0,
+            "prompt_tokens": 100,
+            "output_tokens": 20,
+            "reasoning_tokens": 0,
+            "total_tokens": 120,
+            "error": False,
+        },
+        {
+            "request_id": "failed-1",
+            "llm_calls": 1,
+            "embedding_calls": 0,
+            "prompt_tokens": 50,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 50,
+            "error": True,
+        },
+    ]
+    summary = summarize_normalized_runs(
+        records,
+        pricing_tier="standard",
+        input_cost_per_1m=1.0,
+        output_cost_per_1m=2.0,
+        embed_cost_per_1m=1.0,
+    )
+    assert summary["cost_status"] == "complete"
+    assert summary["cost_per_query_usd"] == round(summary["estimated_cost_usd"] / 2, 8)
+    assert summary["cost_per_successful_query_usd"] == round(summary["estimated_cost_usd"], 8)
+    assert summary["cost_per_1k_queries_usd"] == round(summary["cost_per_query_usd"] * 1000, 4)
