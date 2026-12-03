@@ -1010,6 +1010,11 @@ def run_pipeline(
                 }
             )
             return result_state
+        except Exception as exc:
+            telemetry["error_type"] = type(exc).__name__
+            if current_run is not None:
+                current_run.add_metadata({"error_type": type(exc).__name__})
+            raise
         finally:
             if current_run is not None:
                 final_token_usage = result_state.get("token_usage") or telemetry.get("token_usage", {})
