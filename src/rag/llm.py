@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
@@ -39,6 +40,7 @@ class LLMResult(Generic[TModel]):
     data: TModel
     token_usage: dict[str, Any]
     attempt_records: list[dict[str, Any]] = field(default_factory=list)
+    performance_metrics: dict[str, Any] = field(default_factory=dict)
 
 
 class LLMGenerationError(RuntimeError):
@@ -240,12 +242,58 @@ def generate_structured(
                 response_mime_type="application/json",
                 response_schema=schema,
             )
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=config,
-            )
-            raw_text = (getattr(response, "text", None) or "").strip()
+            generation_metrics: dict[str, Any] = {}
+            if callable(getattr(client.models, "generate_content_stream", None)):
+                started_at = time.perf_counter()
+                text_parts: list[str] = []
+                chunk_intervals_ms: list[float] = []
+                previous_chunk_at: float | None = None
+                first_chunk_at: float | None = None
+                last_chunk: object | None = None
+                for chunk in client.models.generate_content_stream(
+                    model=model,
+                    contents=prompt,
+                    config=config,
+                ):
+                    last_chunk = chunk
+                    chunk_text = getattr(chunk, "text", None) or ""
+                    if chunk_text:
+                        now = time.perf_counter()
+                        if first_chunk_at is None:
+                            first_chunk_at = now
+                        if previous_chunk_at is not None:
+                            chunk_intervals_ms.append((now - previous_chunk_at) * 1000.0)
+                        previous_chunk_at = now
+                        text_parts.append(str(chunk_text))
+                response = last_chunk
+                raw_text = "".join(text_parts).strip()
+                generation_metrics = {
+                    "model_ttft_ms": round((first_chunk_at - started_at) * 1000.0, 2)
+                    if first_chunk_at is not None else None,
+                    "inter_chunk_avg_ms": round(sum(chunk_intervals_ms) / len(chunk_intervals_ms), 2)
+                    if chunk_intervals_ms else None,
+                    "inter_chunk_p95_ms": round(sorted(chunk_intervals_ms)[int((len(chunk_intervals_ms) - 1) * 0.95)], 2)
+                    if chunk_intervals_ms else None,
+                    "generation_chunk_count": len(text_parts),
+                    "streaming_metadata_available": True,
+                }
+            else:
+                # Compatibility for test doubles and SDK clients without streaming support.
+                response = client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=config,
+                )
+                raw_text = (getattr(response, "text", None) or "").strip()
+                generation_metrics = {
+                    "model_ttft_ms": None,
+                    "inter_chunk_avg_ms": None,
+                    "inter_chunk_p95_ms": None,
+                    "generation_chunk_count": None,
+                    "streaming_metadata_available": False,
+                }
+            if not raw_text:
+                raise ValueError("Gemini returned an empty response body.")
             if not raw_text:
                 raise ValueError("Gemini returned an empty response body.")
             parsed = schema.model_validate_json(raw_text)
@@ -280,6 +328,7 @@ def generate_structured(
                 data=parsed,
                 token_usage=combined_usage,
                 attempt_records=attempt_records,
+                performance_metrics=generation_metrics,
             )
         except Exception as exc:  # noqa: BLE001 - capture every Gemini failure & preserve per-attempt usage
             last_error = exc
