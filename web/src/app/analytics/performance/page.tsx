@@ -110,8 +110,8 @@ export default function PerformanceAnalyticsPage() {
           <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><div className="h-full rounded-full bg-indigo-500" style={{width:`${Math.min(100,value.avg_ms/Math.max(1,...stageEntries.map(([,v])=>v.avg_ms))*100)}%`}}/></div>
         </div>)}</div> : <p className="text-xs text-slate-500">Stage timings will appear for requests captured after pipeline instrumentation is deployed.</p>}
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Embedding</p><p className="mt-1 font-mono text-lg font-bold">{fmtMs(summary.stage_latency_summary?.retrieval_pipeline?.avg_ms)}</p></div>
-          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Pinecone vector search</p><p className="mt-1 font-mono text-lg font-bold">See request details</p><p className="text-[10px] text-slate-500">Per-request timing available when captured</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Embedding</p><p className="mt-1 font-mono text-lg font-bold">{fmtMs(summary.avg_embedding_latency_ms)}</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Pinecone vector search</p><p className="mt-1 font-mono text-lg font-bold">{fmtMs(summary.avg_vector_search_latency_ms)}</p></div>
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">LLM generation</p><p className="mt-1 font-mono text-lg font-bold">{fmtMs(summary.avg_generation_duration_ms)}</p></div>
         </div>
       </Panel>
@@ -144,6 +144,10 @@ export default function PerformanceAnalyticsPage() {
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Cache hits</p><p className="mt-1 text-xl font-bold">{summary.cache_hits}</p></div>
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Cache hit rate</p><p className="mt-1 text-xl font-bold">{fmtPct(summary.cache_hit_rate)}</p></div>
           <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Cache misses</p><p className="mt-1 text-xl font-bold">{Math.max(0,total-summary.cache_hits)}</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Exact cache hits</p><p className="mt-1 text-xl font-bold">{summary.exact_cache_hits ?? "Unavailable"}</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Semantic cache hits</p><p className="mt-1 text-xl font-bold">{summary.semantic_cache_hits ?? "Unavailable"}</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Average hit latency</p><p className="mt-1 text-lg font-bold">{fmtMs(summary.avg_cache_hit_latency_ms)}</p></div>
+          <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><p className="text-[10px] text-slate-500">Average miss latency</p><p className="mt-1 text-lg font-bold">{fmtMs(summary.avg_cache_miss_latency_ms)}</p></div>
         </div>
         <p className="mt-3 text-[10px] text-slate-500">Latency savings are not estimated without a controlled comparable baseline.</p>
       </Panel>
