@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -72,20 +73,29 @@ def embed_query_with_usage(
         except Exception:  # noqa: BLE001 - non-critical telemetry count fallback
             return None
 
-    if can_count and query.strip():
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            embed_future = pool.submit(_run_embed)
-            count_future = pool.submit(_run_count)
-            response = embed_future.result()
-            count_result = count_future.result()
-    else:
-        response = _run_embed()
-        count_result = None
-
+    # The embedding call is required. Token counting is optional telemetry and
+    # must never run concurrently with (or delay) the actual retrieval operation.
+    response = _run_embed()
     embeddings = response.embeddings or []
     if not embeddings or not embeddings[0].values:
         raise RuntimeError("Gemini embedding API returned an empty query embedding.")
-    embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, count_result, query)
+
+    embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, None, query)
+    if embed_tokens is None and can_count and query.strip():
+        # Some Gemini embedding responses omit usage metadata. Fall back to
+        # count_tokens, but cap the wait and never wait for a timed-out worker.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemini-usage")
+        count_future = pool.submit(_run_count)
+        try:
+            try:
+                count_result = count_future.result(timeout=2.0)
+            except FutureTimeoutError:
+                count_result = None
+        finally:
+            if not count_future.done():
+                count_future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+        embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, count_result, query)
     return list(embeddings[0].values), {
         "embedding_calls": 1,
         "embedding_tokens": embed_tokens,
