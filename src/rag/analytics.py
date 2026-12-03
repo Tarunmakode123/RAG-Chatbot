@@ -1539,9 +1539,9 @@ def summarize_normalized_runs(
         "throughput_per_minute": round(distinct_queries / max(1, hours * 60), 4),
 
         # Latency
-        "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
-        "latency_p50_ms": _percentile(latencies, 50),
-        "latency_p95_ms": _percentile(latencies, 95),
+        "latency_min_ms": round(min(latencies), 2) if latencies else None,
+        "latency_p50_ms": _percentile(latencies, 50) if latencies else None,
+        "latency_p95_ms": _percentile(latencies, 95) if latencies else None,
         "latency_p99_ms": _percentile(latencies, 99) if latencies else None,
         "latency_max_ms": round(max(latencies), 2) if latencies else None,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
