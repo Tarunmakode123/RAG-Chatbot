@@ -614,6 +614,40 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
     retrieval_stats = metadata.get("retrieval_stats") or {}
     if not isinstance(retrieval_stats, dict):
         retrieval_stats = {}
+    stage_timings = metadata.get("stage_timings_ms") or {}
+    if not isinstance(stage_timings, dict):
+        stage_timings = {}
+    performance_metrics = {
+        "stage_timings_ms": {
+            str(k): float(v) for k, v in stage_timings.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) >= 0
+        },
+        "embedding_latency_ms": (
+            float(metadata["embedding_latency_ms"])
+            if isinstance(metadata.get("embedding_latency_ms"), (int, float)) else None
+        ),
+        "vector_search_latency_ms": (
+            float(metadata["vector_search_latency_ms"])
+            if isinstance(metadata.get("vector_search_latency_ms"), (int, float)) else None
+        ),
+        "generation_duration_ms": (
+            float(metadata["generation_generation_duration_ms"])
+            if isinstance(metadata.get("generation_generation_duration_ms"), (int, float)) else None
+        ),
+        "model_ttft_ms": (
+            float(metadata["generation_model_ttft_ms"])
+            if isinstance(metadata.get("generation_model_ttft_ms"), (int, float)) else None
+        ),
+        "inter_chunk_avg_ms": (
+            float(metadata["generation_inter_chunk_avg_ms"])
+            if isinstance(metadata.get("generation_inter_chunk_avg_ms"), (int, float)) else None
+        ),
+        "inter_chunk_p95_ms": (
+            float(metadata["generation_inter_chunk_p95_ms"])
+            if isinstance(metadata.get("generation_inter_chunk_p95_ms"), (int, float)) else None
+        ),
+        "streaming_metadata_available": metadata.get("generation_streaming_metadata_available"),
+    }
     sources_out = outputs.get("sources") or []
     scores_from_sources = [
         float(s.get("score"))
@@ -650,6 +684,10 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
         "run_url": str(getattr(run, "url", "") or ""),
         "timestamp": start_time.isoformat() if start_time else "",
         "latency_ms": latency_ms,
+        **performance_metrics,
+        "error_type": str(metadata.get("error_type") or outputs.get("error_type") or ""),
+        "retry_count": llm_retries,
+        "request_status": "error" if has_error else "success",
         "embedding_tokens": embedding_tokens,
         "embedding_token_source": token_source,
         "prompt_tokens": prompt_tokens,
@@ -980,6 +1018,29 @@ def summarize_normalized_runs(
     total_conversations: int | None = len(conversation_ids) if conversation_ids else None
 
     latencies = [r["latency_ms"] for r in query_records if r.get("latency_ms", 0) > 0]
+    ttft_values = [float(r["model_ttft_ms"]) for r in query_records if r.get("model_ttft_ms") is not None]
+    inter_chunk_values = [float(r["inter_chunk_avg_ms"]) for r in query_records if r.get("inter_chunk_avg_ms") is not None]
+    generation_values = [float(r["generation_duration_ms"]) for r in query_records if r.get("generation_duration_ms") is not None]
+    stage_keys = sorted({k for r in query_records for k in (r.get("stage_timings_ms") or {})})
+    stage_latency_summary = {
+        key: {
+            "avg_ms": round(sum(float((r.get("stage_timings_ms") or {})[key]) for r in query_records if key in (r.get("stage_timings_ms") or {})) / sum(1 for r in query_records if key in (r.get("stage_timings_ms") or {})), 2),
+            "samples": sum(1 for r in query_records if key in (r.get("stage_timings_ms") or {})),
+        }
+        for key in stage_keys
+    }
+    error_categories: dict[str, int] = {}
+    for r in query_records:
+        if r.get("error"):
+            category = str(r.get("error_type") or "unknown")
+            error_categories[category] = error_categories.get(category, 0) + 1
+    streaming_samples = sum(1 for r in query_records if r.get("streaming_metadata_available") is True)
+    embedding_stage_values = [float(r["embedding_latency_ms"]) for r in query_records if r.get("embedding_latency_ms") is not None]
+    vector_stage_values = [float(r["vector_search_latency_ms"]) for r in query_records if r.get("vector_search_latency_ms") is not None]
+    exact_cache_records = [r for r in query_records if r.get("cache_status") == "exact"]
+    semantic_cache_records = [r for r in query_records if r.get("cache_status") == "semantic"]
+    cache_hit_latencies = [float(r["latency_ms"]) for r in query_records if r.get("cache_status") in {"exact", "semantic"} and float(r.get("latency_ms") or 0) > 0]
+    cache_miss_latencies = [float(r["latency_ms"]) for r in query_records if r.get("cache_status") not in {"exact", "semantic"} and float(r.get("latency_ms") or 0) > 0]
 
     # Separate API call counters vs query counters
     total_embedding_calls = sum(
@@ -1475,15 +1536,32 @@ def summarize_normalized_runs(
         "total_api_calls": total_api_calls,
         "llm_retries": llm_retries,
         "throughput_per_hour": throughput_per_hour,
+        "throughput_per_minute": round(distinct_queries / max(1, hours * 60), 4),
 
         # Latency
-        "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
-        "latency_p50_ms": _percentile(latencies, 50),
-        "latency_p95_ms": _percentile(latencies, 95),
-        "latency_p99_ms": _percentile(latencies, 99),
-        "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
-        "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
-
+        "latency_min_ms": round(min(latencies), 2) if latencies else None,
+        "latency_p50_ms": _percentile(latencies, 50) if latencies else None,
+        "latency_p95_ms": _percentile(latencies, 95) if latencies else None,
+        "latency_p99_ms": _percentile(latencies, 99) if latencies else None,
+        "latency_max_ms": round(max(latencies), 2) if latencies else None,
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
+        "success_rate": round(successful_requests / distinct_queries, 4) if distinct_queries else None,
+        "retry_rate": round(sum(1 for r in query_records if int(r.get("retry_count", 0)) > 0) / distinct_queries, 4) if distinct_queries else None,
+        "timeout_count": sum(count for name, count in error_categories.items() if "timeout" in name.lower()),
+        "error_categories": error_categories,
+        "stage_latency_summary": stage_latency_summary,
+        "avg_model_ttft_ms": round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else None,
+        "p95_model_ttft_ms": _percentile(ttft_values, 95) if ttft_values else None,
+        "avg_inter_chunk_latency_ms": round(sum(inter_chunk_values) / len(inter_chunk_values), 2) if inter_chunk_values else None,
+        "p95_inter_chunk_latency_ms": _percentile(inter_chunk_values, 95) if inter_chunk_values else None,
+        "avg_embedding_latency_ms": round(sum(embedding_stage_values) / len(embedding_stage_values), 2) if embedding_stage_values else None,
+        "avg_vector_search_latency_ms": round(sum(vector_stage_values) / len(vector_stage_values), 2) if vector_stage_values else None,
+        "exact_cache_hits": len(exact_cache_records),
+        "semantic_cache_hits": len(semantic_cache_records),
+        "avg_cache_hit_latency_ms": round(sum(cache_hit_latencies) / len(cache_hit_latencies), 2) if cache_hit_latencies else None,
+        "avg_cache_miss_latency_ms": round(sum(cache_miss_latencies) / len(cache_miss_latencies), 2) if cache_miss_latencies else None,
+        "avg_generation_duration_ms": round(sum(generation_values) / len(generation_values), 2) if generation_values else None,
+        "streaming_samples": streaming_samples,
         # A. Retrieval / Embedding Tokens
         "embedding_tokens": total_embedding_tokens,
         "embedding_metadata_complete": embedding_metadata_complete,
@@ -1781,6 +1859,38 @@ def fetch_analytics_snapshot(
             bucket["embedding_cost_usd"] = round(bucket["embedding_cost_usd"] + float(emb_cost), 8)
             bucket["generator_cost_usd"] = round(bucket["generator_cost_usd"] + float(gen_cost), 8)
             bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"] + float(emb_cost) + float(gen_cost), 8)
+    daily_performance_map: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        raw_ts = str(rec.get("timestamp") or "")
+        if not raw_ts:
+            continue
+        try:
+            day = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).date().isoformat()
+        except ValueError:
+            continue
+        bucket = daily_performance_map.setdefault(day, {
+            "date": day, "requests": 0, "successful_requests": 0,
+            "failed_requests": 0, "latency_values": [],
+            "cache_hits": 0, "retries": 0,
+        })
+        bucket["requests"] += 1
+        bucket["successful_requests"] += int(not rec.get("error"))
+        bucket["failed_requests"] += int(bool(rec.get("error")))
+        if float(rec.get("latency_ms") or 0) > 0:
+            bucket["latency_values"].append(float(rec["latency_ms"]))
+        bucket["cache_hits"] += int(rec.get("cache_status") in {"exact", "semantic"})
+        bucket["retries"] += int(rec.get("retry_count", rec.get("llm_retries", 0)) or 0)
+    daily_performance = []
+    for day in sorted(daily_performance_map):
+        bucket = daily_performance_map[day]
+        vals = bucket.pop("latency_values")
+        daily_performance.append({
+            **bucket,
+            "avg_latency_ms": round(sum(vals) / len(vals), 2) if vals else None,
+            "p95_latency_ms": _percentile(vals, 95) if vals else None,
+            "cache_hit_rate": round(bucket["cache_hits"] / bucket["requests"], 4) if bucket["requests"] else None,
+        })
+
     daily_usage = [daily_usage_map[k] for k in sorted(daily_usage_map)]
     today = datetime.now(UTC).date().isoformat()
     today_usage = next((d for d in daily_usage if d["date"] == today), None)
@@ -1858,6 +1968,16 @@ def fetch_analytics_snapshot(
             "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
             "latency_ms": r["latency_ms"],
+            "stage_timings_ms": r.get("stage_timings_ms") or {},
+            "embedding_latency_ms": r.get("embedding_latency_ms"),
+            "vector_search_latency_ms": r.get("vector_search_latency_ms"),
+            "generation_duration_ms": r.get("generation_duration_ms"),
+            "model_ttft_ms": r.get("model_ttft_ms"),
+            "inter_chunk_avg_ms": r.get("inter_chunk_avg_ms"),
+            "inter_chunk_p95_ms": r.get("inter_chunk_p95_ms"),
+            "streaming_metadata_available": r.get("streaming_metadata_available"),
+            "error_type": r.get("error_type"),
+            "retry_count": r.get("retry_count", r.get("llm_retries", 0)),
             "embedding_tokens": r["embedding_tokens"],
             "prompt_tokens": r["prompt_tokens"],
             "combined_input_tokens": r["combined_input_tokens"],
@@ -2009,6 +2129,7 @@ def fetch_analytics_snapshot(
         "model_breakdown": model_breakdown,
         "user_breakdown": user_breakdown,
         "daily_usage": daily_usage,
+        "daily_performance": daily_performance,
         "budget": budget_status,
         "experiments": experiments,
         "recent_runs": recent_runs,
