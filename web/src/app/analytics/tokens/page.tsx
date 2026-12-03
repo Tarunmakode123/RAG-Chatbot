@@ -3,11 +3,53 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft, ExternalLink, ChevronDown, Activity, Info,
+  ArrowLeft, ExternalLink, ChevronDown, Activity, Info, Download,
 } from "lucide-react";
 import { useAnalytics } from "@/context/AnalyticsContext";
 import type { RecentRun } from "@/types/analytics";
 
+function exportUsageCsv(runs: RecentRun[]) {
+  const columns = [
+    "request_id", "timestamp", "model", "input_tokens", "output_tokens",
+    "reasoning_tokens", "embedding_tokens", "rag_total_tokens",
+    "estimated_cost_usd", "pricing_tier", "cost_status", "latency_ms",
+    "cache_status", "status",
+  ] as const;
+  const escapeCell = (value: unknown) => {
+    const raw = value === null || value === undefined ? "" : String(value);
+    const safe = /^[=+@\\-\\t\\r]/.test(raw) ? "'" + raw : raw;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  };
+  const rows = runs.map((run) => {
+    const values: Record<(typeof columns)[number], unknown> = {
+      request_id: run.request_id ?? run.run_id,
+      timestamp: run.timestamp,
+      model: run.model_used,
+      input_tokens: run.prompt_tokens,
+      output_tokens: run.output_tokens,
+      reasoning_tokens: run.reasoning_tokens,
+      embedding_tokens: run.embedding_tokens,
+      rag_total_tokens: run.combined_total_tokens ?? run.total_tokens,
+      estimated_cost_usd: run.estimated_cost_usd,
+      pricing_tier: run.pricing_tier,
+      cost_status: run.cost_status,
+      latency_ms: run.latency_ms,
+      cache_status: run.cache_status,
+      status: run.error ? "failed" : "success",
+    };
+    return columns.map((column) => escapeCell(values[column])).join(",");
+  });
+  const csv = [columns.join(","), ...rows].join("\r\n");
+  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "rag-token-cost-usage-" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
 function fmtInt(value: number | null | undefined, fallback = "Unavailable") {
   return value === null || value === undefined ? fallback : value.toLocaleString();
 }
@@ -155,6 +197,15 @@ export default function TokensAnalyticsPage() {
           <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">See what your chatbot consumes, where tokens go, and how AI usage translates into estimated cost.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => exportUsageCsv(runs)}
+            disabled={runs.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-teal-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            title={runs.length === 0 ? "No usage records to export" : "Export all " + runs.length + " recorded requests"}
+          >
+            <Download className="h-3.5 w-3.5" /> Export CSV
+          </button>
           <a href={geminiUsageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950">Gemini AI Studio <ExternalLink className="h-3.5 w-3.5" /></a>
           <a href={langsmithUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">LangSmith <ExternalLink className="h-3.5 w-3.5" /></a>
         </div>
