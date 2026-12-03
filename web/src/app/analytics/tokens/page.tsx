@@ -149,8 +149,10 @@ export default function TokensAnalyticsPage() {
   const paidEstimate = summary.paid_tier_estimated_cost_usd;
   const costIsIncomplete = summary.cost_status === "incomplete_metadata"
     || summary.cost_status === "partial_missing_reasoning";
-  const costPerQuery = summary.cost_per_1k_queries_usd !== null && summary.cost_per_1k_queries_usd !== undefined
-    ? summary.cost_per_1k_queries_usd / 1000 : null;
+  const costPerQuery = summary.cost_per_query_usd
+    ?? (summary.cost_per_1k_queries_usd !== null && summary.cost_per_1k_queries_usd !== undefined
+      ? summary.cost_per_1k_queries_usd / 1000 : null);
+  const costPerSuccessfulQuery = summary.cost_per_successful_query_usd ?? null;
   const reasoningComplete = reasoning !== null && reasoning !== undefined && (summary.reasoning_missing_count ?? 0) === 0;
   const classified = reasoningComplete ? prompt + visible + reasoning : null;
   const unclassified = classified === null ? null : Math.max(0, generator - classified);
@@ -218,6 +220,13 @@ export default function TokensAnalyticsPage() {
         <MetricCard label="Embedding tokens" value={fmtInt(embedding)} helper={summary.embedding_missing_count ? `${summary.embedding_missing_count} embedding call(s) lack token metadata` : `${embeddingCalls.toLocaleString()} embedding API calls`} accent="blue" />
         <MetricCard label="Estimated AI cost" value={costIsIncomplete ? "Incomplete" : fmtUsd(estimatedCost)} helper={costIsIncomplete ? "Usage metadata is incomplete; total cost is withheld rather than shown as $0." : summary.verified_billing_cost_usd == null ? "Estimate only · provider billing not connected" : `Verified billing: ${fmtUsd(summary.verified_billing_cost_usd)}`} accent={costIsIncomplete ? "amber" : "teal"} />
         <MetricCard label="Requests" value={queries.toLocaleString()} helper={`${successful} successful · ${failed} failed · ${apiCalls} API calls`} accent={failed ? "amber" : "slate"} />
+      </section>
+
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard label="Average cost / query" value={fmtUsd(costPerQuery, 8)} helper="Estimated total cost divided by all user queries" accent="teal" />
+        <MetricCard label="Cost / successful query" value={fmtUsd(costPerSuccessfulQuery, 8)} helper="Includes recorded spend from failed attempts in the numerator" accent="blue" />
+        <MetricCard label="P95 end-to-end latency" value={fmtInt(summary.latency_p95_ms)} helper="95% of recorded requests completed within this time (ms)" />
+        <MetricCard label="P99 end-to-end latency" value={fmtInt(summary.latency_p99_ms)} helper="99% of recorded requests completed within this time (ms)" />
       </section>
 
       <Panel title="Daily token & cost trends" subtitle="Daily input/output tokens and estimated embedding/generator spend. Values reflect available telemetry only.">
@@ -300,6 +309,7 @@ export default function TokensAnalyticsPage() {
             <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
               <div className="flex justify-between gap-3 text-sm"><span className="font-semibold text-slate-800 dark:text-slate-100">Total estimated cost</span><strong className="font-mono text-slate-950 dark:text-white">{fmtUsd(estimatedCost)}</strong></div>
               <p className="mt-1 text-[11px] text-slate-500">{costPerQuery === null ? "Cost per query unavailable" : `${fmtUsd(costPerQuery, 8)} estimated per query`}</p>
+              <p className="mt-1 text-[11px] text-slate-500">{costPerSuccessfulQuery === null ? "Cost per successful query unavailable" : `${fmtUsd(costPerSuccessfulQuery, 8)} estimated per successful query`}</p>
             </div>
             {!costIsIncomplete && paidEstimate !== null && paidEstimate !== undefined && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/20"><p className="text-xs font-semibold text-amber-900 dark:text-amber-200">Standard paid-tier comparison</p><p className="mt-1 font-mono text-lg font-bold text-amber-950 dark:text-amber-100">{fmtUsd(paidEstimate)}</p><p className="text-[11px] text-amber-800 dark:text-amber-300">Hypothetical estimate using paid pricing; not actual Free Tier expenditure.</p></div>}
             <p className="text-[11px] text-slate-500">Verified provider billing: {fmtUsd(summary.verified_billing_cost_usd)}.</p>
