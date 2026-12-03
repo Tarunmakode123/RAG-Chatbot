@@ -445,6 +445,8 @@ def build_rag_graph(
         u_id = state.get("user_hash") or "anonymous"
         conv_id = state.get("conversation_id")
 
+        embedding_latency_ms: float | None = None
+        vector_search_latency_ms: float | None = None
         try:
             embedding_started = time.perf_counter()
             query_vec, raw_embed_usage = embed_query_with_usage(
@@ -453,9 +455,8 @@ def build_rag_graph(
                 model=embed_model,
                 client=genai_client,
             )
-            bag = _ACTIVE_TELEMETRY.get()
-            if bag is not None:
-                bag["embedding_latency_ms"] = round((time.perf_counter() - embedding_started) * 1000.0, 2)
+            embedding_latency_ms = round((time.perf_counter() - embedding_started) * 1000.0, 2)
+            _record_active_telemetry(embedding_latency_ms=embedding_latency_ms)
         except Exception as exc:
             failed_emb_usage = {
                 "embedding_calls": 1,
@@ -528,7 +529,7 @@ def build_rag_graph(
                 return {
                     "performance_telemetry": {
                         **(state.get("performance_telemetry") or {}),
-                        "embedding_latency_ms": (bag.get("embedding_latency_ms") if bag is not None else None),
+                        "embedding_latency_ms": embedding_latency_ms,
                     },
                     "cache_status": "semantic",
                     "answer": sem_hit.answer,
@@ -541,9 +542,8 @@ def build_rag_graph(
 
         retrieval_started = time.perf_counter()
         contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
-        bag = _ACTIVE_TELEMETRY.get()
-        if bag is not None:
-            bag["vector_search_latency_ms"] = round((time.perf_counter() - retrieval_started) * 1000.0, 2)
+        vector_search_latency_ms = round((time.perf_counter() - retrieval_started) * 1000.0, 2)
+        _record_active_telemetry(vector_search_latency_ms=vector_search_latency_ms)
         _attach_span_metadata(
             {
                 "embed_model": embed_model,
@@ -557,7 +557,7 @@ def build_rag_graph(
             "performance_telemetry": {
                 **(state.get("performance_telemetry") or {}),
                 "embedding_latency_ms": (bag.get("embedding_latency_ms") if bag is not None else None),
-                "vector_search_latency_ms": (bag.get("vector_search_latency_ms") if bag is not None else None),
+                "vector_search_latency_ms": vector_search_latency_ms,
             },
             "contexts": contexts,
             "query_embedding": query_vec,
