@@ -156,8 +156,8 @@ export default function TokensAnalyticsPage() {
     const escapeCsv = (value: unknown) => {
       const raw = value === null || value === undefined ? "" : String(value);
       // Prevent spreadsheet formula injection when CSV cells are opened in Excel/Sheets.
-      const safe = /^[\\s]*[=+\\-@]/.test(raw) ? `'${raw}` : raw;
-      return /[",\\r\\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+      const safe = /^\s*[=+@-]/.test(raw) ? `'${raw}` : raw;
+      return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
     };
     const rows = filteredRuns.map((run) => [
       run.request_id ?? run.run_id, run.timestamp, run.model_used ?? "", run.prompt_tokens,
