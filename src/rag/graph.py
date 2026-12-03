@@ -699,10 +699,7 @@ def build_rag_graph(
                 flags.append("not_found_in_context")
 
         _record_active_telemetry(
-            generation_latency_ms=(
-                round(sum(float(v) for v in llm_result.performance_metrics.values() if isinstance(v, (int, float))), 2)
-                if llm_result.performance_metrics else None
-            ),
+            generation_latency_ms=llm_result.performance_metrics.get("generation_duration_ms"),
             **{f"generation_{k}": v for k, v in llm_result.performance_metrics.items()},
         )
         usage = _merge_usage(state.get("token_usage", {}), llm_result.token_usage)
