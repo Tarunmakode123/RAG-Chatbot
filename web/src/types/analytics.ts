@@ -47,6 +47,7 @@ export interface SummaryMetrics {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms?: number | null;
+  latency_p99_ms?: number | null;
   latency_max_ms?: number;
   avg_latency_ms: number;
   embedding_tokens: number | null;
@@ -99,6 +100,17 @@ export interface SummaryMetrics {
   cost_per_successful_query_usd?: number | null;
   error_count?: number;
   error_rate: number;
+  success_rate?: number | null;
+  retry_rate?: number | null;
+  timeout_count?: number;
+  error_categories?: Record<string, number>;
+  stage_latency_summary?: Record<string, { avg_ms: number; samples: number }>;
+  avg_model_ttft_ms?: number | null;
+  p95_model_ttft_ms?: number | null;
+  avg_inter_chunk_latency_ms?: number | null;
+  p95_inter_chunk_latency_ms?: number | null;
+  avg_generation_duration_ms?: number | null;
+  streaming_samples?: number;
   guardrail_block_count: number;
   guardrail_block_rate: number;
   quota_blocked_count: number;
@@ -155,6 +167,16 @@ export interface RecentRun {
   user_hash?: string;
   timestamp: string;
   latency_ms: number;
+  stage_timings_ms?: Record<string, number>;
+  embedding_latency_ms?: number | null;
+  vector_search_latency_ms?: number | null;
+  generation_duration_ms?: number | null;
+  model_ttft_ms?: number | null;
+  inter_chunk_avg_ms?: number | null;
+  inter_chunk_p95_ms?: number | null;
+  streaming_metadata_available?: boolean | null;
+  error_type?: string | null;
+  retry_count?: number;
   embedding_tokens?: number | null;
   prompt_tokens?: number | null;
   combined_input_tokens?: number | null;
@@ -188,6 +210,18 @@ export interface DailyUsagePoint {
   requests: number;
   embedding_cost_usd: number;
   generator_cost_usd: number;
+}
+
+export interface DailyPerformancePoint {
+  date: string;
+  requests: number;
+  successful_requests: number;
+  failed_requests: number;
+  avg_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  cache_hits: number;
+  cache_hit_rate: number | null;
+  retries: number;
 }
 
 export interface BudgetStatus {
@@ -244,6 +278,7 @@ export interface AnalyticsPayload {
   model_breakdown?: ModelBreakdownRow[];
   user_breakdown?: UserBreakdownRow[];
   daily_usage?: DailyUsagePoint[];
+  daily_performance?: DailyPerformancePoint[];
   budget?: BudgetStatus;
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
