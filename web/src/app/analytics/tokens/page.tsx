@@ -301,7 +301,7 @@ export default function TokensAnalyticsPage() {
               <div className="flex justify-between gap-3 text-sm"><span className="font-semibold text-slate-800 dark:text-slate-100">Total estimated cost</span><strong className="font-mono text-slate-950 dark:text-white">{fmtUsd(estimatedCost)}</strong></div>
               <p className="mt-1 text-[11px] text-slate-500">{costPerQuery === null ? "Cost per query unavailable" : `${fmtUsd(costPerQuery, 8)} estimated per query`}</p>
             </div>
-            {paidEstimate !== null && paidEstimate !== undefined && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/20"><p className="text-xs font-semibold text-amber-900 dark:text-amber-200">Standard paid-tier comparison</p><p className="mt-1 font-mono text-lg font-bold text-amber-950 dark:text-amber-100">{fmtUsd(paidEstimate)}</p><p className="text-[11px] text-amber-800 dark:text-amber-300">Hypothetical estimate using paid pricing; not actual Free Tier expenditure.</p></div>}
+            {!costIsIncomplete && paidEstimate !== null && paidEstimate !== undefined && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 dark:border-amber-900 dark:bg-amber-950/20"><p className="text-xs font-semibold text-amber-900 dark:text-amber-200">Standard paid-tier comparison</p><p className="mt-1 font-mono text-lg font-bold text-amber-950 dark:text-amber-100">{fmtUsd(paidEstimate)}</p><p className="text-[11px] text-amber-800 dark:text-amber-300">Hypothetical estimate using paid pricing; not actual Free Tier expenditure.</p></div>}
             <p className="text-[11px] text-slate-500">Verified provider billing: {fmtUsd(summary.verified_billing_cost_usd)}.</p>
           </div>
         </Panel>
