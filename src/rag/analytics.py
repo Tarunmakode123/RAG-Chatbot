@@ -1035,6 +1035,12 @@ def summarize_normalized_runs(
             category = str(r.get("error_type") or "unknown")
             error_categories[category] = error_categories.get(category, 0) + 1
     streaming_samples = sum(1 for r in query_records if r.get("streaming_metadata_available") is True)
+    embedding_stage_values = [float(r["embedding_latency_ms"]) for r in query_records if r.get("embedding_latency_ms") is not None]
+    vector_stage_values = [float(r["vector_search_latency_ms"]) for r in query_records if r.get("vector_search_latency_ms") is not None]
+    exact_cache_records = [r for r in query_records if r.get("cache_status") == "exact"]
+    semantic_cache_records = [r for r in query_records if r.get("cache_status") == "semantic"]
+    cache_hit_latencies = [float(r["latency_ms"]) for r in query_records if r.get("cache_status") in {"exact", "semantic"} and float(r.get("latency_ms") or 0) > 0]
+    cache_miss_latencies = [float(r["latency_ms"]) for r in query_records if r.get("cache_status") not in {"exact", "semantic"} and float(r.get("latency_ms") or 0) > 0]
 
     # Separate API call counters vs query counters
     total_embedding_calls = sum(
@@ -1530,6 +1536,7 @@ def summarize_normalized_runs(
         "total_api_calls": total_api_calls,
         "llm_retries": llm_retries,
         "throughput_per_hour": throughput_per_hour,
+        "throughput_per_minute": round(distinct_queries / max(1, hours * 60), 4),
 
         # Latency
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
@@ -1540,7 +1547,7 @@ def summarize_normalized_runs(
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else None,
         "success_rate": round(successful_requests / distinct_queries, 4) if distinct_queries else None,
         "retry_rate": round(sum(1 for r in query_records if int(r.get("retry_count", 0)) > 0) / distinct_queries, 4) if distinct_queries else None,
-        "timeout_count": error_categories.get("TimeoutError", 0) + error_categories.get("ReadTimeout", 0) + error_categories.get("ConnectTimeout", 0),
+        "timeout_count": sum(count for name, count in error_categories.items() if "timeout" in name.lower()),
         "error_categories": error_categories,
         "stage_latency_summary": stage_latency_summary,
         "avg_model_ttft_ms": round(sum(ttft_values) / len(ttft_values), 2) if ttft_values else None,
@@ -1549,6 +1556,12 @@ def summarize_normalized_runs(
         "p95_inter_chunk_latency_ms": _percentile(inter_chunk_values, 95) if inter_chunk_values else None,
         "avg_generation_duration_ms": round(sum(generation_values) / len(generation_values), 2) if generation_values else None,
         "streaming_samples": streaming_samples,
+        "avg_embedding_latency_ms": round(sum(embedding_stage_values) / len(embedding_stage_values), 2) if embedding_stage_values else None,
+        "avg_vector_search_latency_ms": round(sum(vector_stage_values) / len(vector_stage_values), 2) if vector_stage_values else None,
+        "exact_cache_hits": len(exact_cache_records),
+        "semantic_cache_hits": len(semantic_cache_records),
+        "avg_cache_hit_latency_ms": round(sum(cache_hit_latencies) / len(cache_hit_latencies), 2) if cache_hit_latencies else None,
+        "avg_cache_miss_latency_ms": round(sum(cache_miss_latencies) / len(cache_miss_latencies), 2) if cache_miss_latencies else None,
 
         # A. Retrieval / Embedding Tokens
         "embedding_tokens": total_embedding_tokens,
