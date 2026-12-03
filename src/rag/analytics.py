@@ -614,6 +614,40 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
     retrieval_stats = metadata.get("retrieval_stats") or {}
     if not isinstance(retrieval_stats, dict):
         retrieval_stats = {}
+    stage_timings = metadata.get("stage_timings_ms") or {}
+    if not isinstance(stage_timings, dict):
+        stage_timings = {}
+    performance_metrics = {
+        "stage_timings_ms": {
+            str(k): float(v) for k, v in stage_timings.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) >= 0
+        },
+        "embedding_latency_ms": (
+            float(metadata["embedding_latency_ms"])
+            if isinstance(metadata.get("embedding_latency_ms"), (int, float)) else None
+        ),
+        "vector_search_latency_ms": (
+            float(metadata["vector_search_latency_ms"])
+            if isinstance(metadata.get("vector_search_latency_ms"), (int, float)) else None
+        ),
+        "generation_duration_ms": (
+            float(metadata["generation_generation_duration_ms"])
+            if isinstance(metadata.get("generation_generation_duration_ms"), (int, float)) else None
+        ),
+        "model_ttft_ms": (
+            float(metadata["generation_model_ttft_ms"])
+            if isinstance(metadata.get("generation_model_ttft_ms"), (int, float)) else None
+        ),
+        "inter_chunk_avg_ms": (
+            float(metadata["generation_inter_chunk_avg_ms"])
+            if isinstance(metadata.get("generation_inter_chunk_avg_ms"), (int, float)) else None
+        ),
+        "inter_chunk_p95_ms": (
+            float(metadata["generation_inter_chunk_p95_ms"])
+            if isinstance(metadata.get("generation_inter_chunk_p95_ms"), (int, float)) else None
+        ),
+        "streaming_metadata_available": metadata.get("generation_streaming_metadata_available"),
+    }
     sources_out = outputs.get("sources") or []
     scores_from_sources = [
         float(s.get("score"))
@@ -650,6 +684,7 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
         "run_url": str(getattr(run, "url", "") or ""),
         "timestamp": start_time.isoformat() if start_time else "",
         "latency_ms": latency_ms,
+        **performance_metrics,
         "embedding_tokens": embedding_tokens,
         "embedding_token_source": token_source,
         "prompt_tokens": prompt_tokens,
