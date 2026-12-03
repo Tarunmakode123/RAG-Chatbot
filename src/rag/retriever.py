@@ -72,35 +72,29 @@ def embed_query_with_usage(
         except Exception:  # noqa: BLE001 - non-critical telemetry count fallback
             return None
 
-    if can_count and query.strip():
-        # Token counting is optional telemetry, never a prerequisite for answering.
-        # Do not use the executor context manager here: its shutdown waits for a
-        # stuck count_tokens request and can hold the whole Vercel invocation open.
-        pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gemini-usage")
-        embed_future = pool.submit(_run_embed)
+    # The embedding call is required. Token counting is optional telemetry and
+    # must never run concurrently with (or delay) the actual retrieval operation.
+    response = _run_embed()
+    embeddings = response.embeddings or []
+    if not embeddings or not embeddings[0].values:
+        raise RuntimeError("Gemini embedding API returned an empty query embedding.")
+
+    embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, None, query)
+    if embed_tokens is None and can_count and query.strip():
+        # Some Gemini embedding responses omit usage metadata. Fall back to
+        # count_tokens, but cap the wait and never wait for a timed-out worker.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gemini-usage")
         count_future = pool.submit(_run_count)
         try:
-            response = embed_future.result()
             try:
                 count_result = count_future.result(timeout=2.0)
             except FutureTimeoutError:
                 count_result = None
         finally:
-            # The embedding result is required; count_tokens is best-effort only.
-            # Cancel it if it has not started and never wait for a slow telemetry call.
-            if not embed_future.done():
-                embed_future.cancel()
             if not count_future.done():
                 count_future.cancel()
             pool.shutdown(wait=False, cancel_futures=True)
-    else:
-        response = _run_embed()
-        count_result = None
-
-    embeddings = response.embeddings or []
-    if not embeddings or not embeddings[0].values:
-        raise RuntimeError("Gemini embedding API returned an empty query embedding.")
-    embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, count_result, query)
+        embed_tokens, token_source, raw_meta = _extract_embed_tokens(response, count_result, query)
     return list(embeddings[0].values), {
         "embedding_calls": 1,
         "embedding_tokens": embed_tokens,
