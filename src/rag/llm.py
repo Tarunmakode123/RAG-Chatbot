@@ -296,8 +296,6 @@ def generate_structured(
                 }
             if not raw_text:
                 raise ValueError("Gemini returned an empty response body.")
-            if not raw_text:
-                raise ValueError("Gemini returned an empty response body.")
             parsed = schema.model_validate_json(raw_text)
             usage = _extract_token_usage(response)
             usage_available = bool(
