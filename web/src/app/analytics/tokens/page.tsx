@@ -221,7 +221,8 @@ export default function TokensAnalyticsPage() {
 
       <Panel title="Budget & monthly forecast" subtitle="Limits are configured server-side with DAILY_COST_BUDGET_USD and MONTHLY_COST_BUDGET_USD.">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.daily_utilization == null ? (budget?.today_cost_complete ? "Daily limit not configured" : "Daily cost telemetry incomplete") : `${(budget.daily_utilization * 100).toFixed(1)}% of daily limit`} />
+          <MetricCard label="Today's requests" value={fmtInt(budget?.today_requests ?? 0)} helper={budget?.today_requests ? "Requests recorded today" : "No requests recorded today"} accent="blue" />
+          <MetricCard label="Today's estimated spend" value={fmtUsd(budget?.today_spend_usd)} helper={budget?.today_requests === 0 ? "No usage recorded today" : budget?.daily_utilization == null ? (budget?.today_cost_complete ? "Daily limit not configured" : "Daily cost telemetry incomplete") : `${(budget.daily_utilization * 100).toFixed(1)}% of daily limit`} />
           <MetricCard label="Daily budget" value={fmtUsd(budget?.daily_limit_usd)} helper="Configured daily spending limit" />
           <MetricCard label="Month-to-date spend" value={fmtUsd(budget?.month_to_date_spend_usd)} helper={budget?.month_to_date_utilization == null ? "Incomplete month data or limit not set" : `${(budget.month_to_date_utilization * 100).toFixed(1)}% of monthly limit`} />
           <MetricCard label="Projected monthly spend" value={fmtUsd(budget?.projected_monthly_usd)} helper={`${budget?.projection_basis_days ?? 0} complete day(s) used for average`} />
