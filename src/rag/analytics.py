@@ -1775,7 +1775,9 @@ def fetch_analytics_snapshot(
     )
     budget_status = {
         "daily_limit_usd": daily_budget, "monthly_limit_usd": monthly_budget,
-        "today_spend_usd": daily_spend, "today_cost_complete": bool(today_usage and today_usage["cost_complete"]),
+        "today_spend_usd": daily_spend,
+        "today_cost_complete": bool(today_usage and today_usage["cost_complete"]),
+        "today_requests": int(today_usage["requests"]) if today_usage else 0,
         "daily_utilization": round(daily_spend / daily_budget, 4) if daily_spend is not None and daily_budget and daily_budget > 0 else None,
         "month_to_date_spend_usd": month_to_date_spend,
         "month_to_date_cost_complete": month_to_date_complete,
