@@ -556,7 +556,7 @@ def build_rag_graph(
         return {
             "performance_telemetry": {
                 **(state.get("performance_telemetry") or {}),
-                "embedding_latency_ms": (bag.get("embedding_latency_ms") if bag is not None else None),
+                "embedding_latency_ms": embedding_latency_ms,
                 "vector_search_latency_ms": vector_search_latency_ms,
             },
             "contexts": contexts,
