@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -73,11 +73,26 @@ def embed_query_with_usage(
             return None
 
     if can_count and query.strip():
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            embed_future = pool.submit(_run_embed)
-            count_future = pool.submit(_run_count)
+        # Token counting is optional telemetry, never a prerequisite for answering.
+        # Do not use the executor context manager here: its shutdown waits for a
+        # stuck count_tokens request and can hold the whole Vercel invocation open.
+        pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gemini-usage")
+        embed_future = pool.submit(_run_embed)
+        count_future = pool.submit(_run_count)
+        try:
             response = embed_future.result()
-            count_result = count_future.result()
+            try:
+                count_result = count_future.result(timeout=2.0)
+            except FutureTimeoutError:
+                count_result = None
+        finally:
+            # The embedding result is required; count_tokens is best-effort only.
+            # Cancel it if it has not started and never wait for a slow telemetry call.
+            if not embed_future.done():
+                embed_future.cancel()
+            if not count_future.done():
+                count_future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
     else:
         response = _run_embed()
         count_result = None
