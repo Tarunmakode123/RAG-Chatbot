@@ -1119,3 +1119,46 @@ def test_cost_per_query_and_successful_query_metrics() -> None:
     assert summary["cost_per_query_usd"] == round(summary["estimated_cost_usd"] / 2, 8)
     assert summary["cost_per_successful_query_usd"] == round(summary["estimated_cost_usd"], 8)
     assert summary["cost_per_1k_queries_usd"] == round(summary["cost_per_query_usd"] * 1000, 4)
+
+
+def test_performance_metrics_aggregate_stage_streaming_and_daily_data() -> None:
+    records = [
+        {
+            "run_id": "perf-1", "request_id": "perf-1",
+            "timestamp": "2026-12-03T10:00:00+00:00", "latency_ms": 1000.0,
+            "prompt_tokens": 100, "output_tokens": 20, "reasoning_tokens": 0,
+            "total_tokens": 120, "embedding_calls": 1, "embedding_tokens": 5,
+            "llm_calls": 1, "llm_retries": 1, "retry_count": 1,
+            "error": False, "cache_status": "miss", "flags": [], "tags": [],
+            "stage_timings_ms": {"retrieval_pipeline": 100.0, "llm_generation": 500.0},
+            "embedding_latency_ms": 30.0, "vector_search_latency_ms": 40.0,
+            "generation_duration_ms": 450.0, "model_ttft_ms": 120.0,
+            "inter_chunk_avg_ms": 15.0, "inter_chunk_p95_ms": 25.0,
+            "streaming_metadata_available": True,
+        },
+        {
+            "run_id": "perf-2", "request_id": "perf-2",
+            "timestamp": "2026-12-03T11:00:00+00:00", "latency_ms": 2000.0,
+            "prompt_tokens": 80, "output_tokens": 10, "reasoning_tokens": 0,
+            "total_tokens": 90, "embedding_calls": 0, "embedding_tokens": 0,
+            "llm_calls": 1, "llm_retries": 0, "retry_count": 0,
+            "error": True, "error_type": "ReadTimeout", "cache_status": "exact",
+            "flags": [], "tags": [], "stage_timings_ms": {"llm_generation": 700.0},
+            "embedding_latency_ms": None, "vector_search_latency_ms": None,
+            "generation_duration_ms": None, "model_ttft_ms": None,
+            "inter_chunk_avg_ms": None, "inter_chunk_p95_ms": None,
+            "streaming_metadata_available": False,
+        },
+    ]
+    summary = summarize_normalized_runs(records, hours=24)
+    assert summary["latency_p99_ms"] == 1990.0
+    assert summary["success_rate"] == 0.5
+    assert summary["retry_rate"] == 0.5
+    assert summary["timeout_count"] == 1
+    assert summary["avg_model_ttft_ms"] == 120.0
+    assert summary["avg_inter_chunk_latency_ms"] == 15.0
+    assert summary["streaming_samples"] == 1
+    assert summary["stage_latency_summary"]["llm_generation"] == {"avg_ms": 600.0, "samples": 2}
+    assert summary["avg_embedding_latency_ms"] == 30.0
+    assert summary["avg_vector_search_latency_ms"] == 40.0
+    assert summary["exact_cache_hits"] == 1
