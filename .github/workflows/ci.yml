@@ -83,8 +83,11 @@ jobs:
       - name: Install pinned Vercel CLI
         run: npm install --global "vercel@${VERCEL_CLI_VERSION}"
 
+      - name: Install uv for Vercel Python build runtime
+        uses: astral-sh/setup-uv@v6
+
       - name: Pull production environment
-        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN" --token="$VERCEL_TOKEN"
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 
