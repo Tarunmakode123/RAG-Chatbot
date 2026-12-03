@@ -1569,6 +1569,33 @@ def load_saved_benchmarks(benchmark_dir: Path = BENCHMARK_DIR) -> dict[str, Any]
     return result
 
 
+def classify_budget_outlook(
+    *,
+    daily_limit_usd: float | None,
+    monthly_limit_usd: float | None,
+    today_requests: int,
+    today_cost_complete: bool,
+    daily_utilization: float | None,
+    month_to_date_cost_complete: bool,
+    month_to_date_utilization: float | None,
+    monthly_utilization: float | None,
+) -> str:
+    """Classify budget status without treating missing telemetry as zero spend."""
+    if daily_limit_usd is None and monthly_limit_usd is None:
+        return "not_configured"
+    if (
+        (daily_limit_usd is not None and today_requests > 0 and not today_cost_complete)
+        or (monthly_limit_usd is not None and not month_to_date_cost_complete)
+    ):
+        return "insufficient_data"
+    values = (daily_utilization, month_to_date_utilization, monthly_utilization)
+    if any(value is not None and value >= 1.0 for value in values):
+        return "over_budget"
+    if any(value is not None and value >= 0.8 for value in values):
+        return "near_limit"
+    return "within_limit"
+
+
 def fetch_analytics_snapshot(
     *,
     settings: Settings | None = None,
