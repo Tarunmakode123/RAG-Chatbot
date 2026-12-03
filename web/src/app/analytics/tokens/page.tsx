@@ -147,6 +147,8 @@ export default function TokensAnalyticsPage() {
   const successful = summary.total_successful_requests ?? Math.max(0, summary.total_runs - failed);
   const estimatedCost = summary.estimated_cost_usd;
   const paidEstimate = summary.paid_tier_estimated_cost_usd;
+  const costIsIncomplete = summary.cost_status === "incomplete_metadata"
+    || summary.cost_status === "partial_missing_reasoning";
   const costPerQuery = summary.cost_per_1k_queries_usd !== null && summary.cost_per_1k_queries_usd !== undefined
     ? summary.cost_per_1k_queries_usd / 1000 : null;
   const reasoningComplete = reasoning !== null && reasoning !== undefined && (summary.reasoning_missing_count ?? 0) === 0;
@@ -214,7 +216,7 @@ export default function TokensAnalyticsPage() {
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Generator tokens" value={fmtInt(generator)} helper={`Across ${queries.toLocaleString()} user queries · Gemini reported total`} accent="teal" />
         <MetricCard label="Embedding tokens" value={fmtInt(embedding)} helper={summary.embedding_missing_count ? `${summary.embedding_missing_count} embedding call(s) lack token metadata` : `${embeddingCalls.toLocaleString()} embedding API calls`} accent="blue" />
-        <MetricCard label="Estimated AI cost" value={fmtUsd(estimatedCost)} helper={summary.verified_billing_cost_usd == null ? "Estimate only · provider billing not connected" : `Verified billing: ${fmtUsd(summary.verified_billing_cost_usd)}`} accent="teal" />
+        <MetricCard label="Estimated AI cost" value={costIsIncomplete ? "Incomplete" : fmtUsd(estimatedCost)} helper={costIsIncomplete ? "Usage metadata is incomplete; total cost is withheld rather than shown as $0." : summary.verified_billing_cost_usd == null ? "Estimate only · provider billing not connected" : `Verified billing: ${fmtUsd(summary.verified_billing_cost_usd)}`} accent={costIsIncomplete ? "amber" : "teal"} />
         <MetricCard label="Requests" value={queries.toLocaleString()} helper={`${successful} successful · ${failed} failed · ${apiCalls} API calls`} accent={failed ? "amber" : "slate"} />
       </section>
 
