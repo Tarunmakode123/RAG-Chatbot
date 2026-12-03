@@ -47,7 +47,6 @@ export interface SummaryMetrics {
   latency_p50_ms: number;
   latency_p95_ms: number;
   latency_p99_ms?: number | null;
-  latency_p99_ms?: number | null;
   latency_max_ms?: number;
   avg_latency_ms: number;
   embedding_tokens: number | null;
