@@ -1480,6 +1480,7 @@ def summarize_normalized_runs(
         "latency_min_ms": round(min(latencies), 2) if latencies else 0.0,
         "latency_p50_ms": _percentile(latencies, 50),
         "latency_p95_ms": _percentile(latencies, 95),
+        "latency_p99_ms": _percentile(latencies, 99),
         "latency_max_ms": round(max(latencies), 2) if latencies else 0.0,
         "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
 
