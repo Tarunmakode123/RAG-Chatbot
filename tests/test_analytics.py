@@ -1042,3 +1042,44 @@ def test_budget_outlook_monthly_incomplete_data_is_not_within_limit() -> None:
         month_to_date_cost_complete=False, month_to_date_utilization=None,
         monthly_utilization=None,
     ) == "insufficient_data"
+
+
+def test_incomplete_embedding_and_cost_totals_are_not_reported_as_complete() -> None:
+    records = [
+        {
+            "request_id": "embedding-known",
+            "embedding_calls": 1,
+            "embedding_tokens": 12,
+            "llm_calls": 1,
+            "prompt_tokens": 100,
+            "output_tokens": 20,
+            "reasoning_tokens": 5,
+            "total_tokens": 125,
+            "model_used": "gemini-2.5-flash",
+            "embed_model": "gemini-embedding-001",
+            "error": False,
+        },
+        {
+            "request_id": "embedding-missing",
+            "embedding_calls": 1,
+            "embedding_tokens": None,
+            "llm_calls": 1,
+            "prompt_tokens": 80,
+            "output_tokens": 15,
+            "reasoning_tokens": 5,
+            "total_tokens": 100,
+            "model_used": "gemini-2.5-flash",
+            "embed_model": "gemini-embedding-001",
+            "error": False,
+        },
+    ]
+
+    summary = summarize_normalized_runs(records, pricing_tier="free")
+
+    assert summary["embedding_metadata_complete"] is False
+    assert summary["embedding_missing_count"] == 1
+    assert summary["embedding_tokens"] is None
+    assert summary["total_rag_tokens"] is None
+    assert summary["estimated_cost_usd"] is None
+    assert summary["paid_tier_estimated_cost_usd"] is None
+    assert summary["cost_status"] == "incomplete_metadata"
