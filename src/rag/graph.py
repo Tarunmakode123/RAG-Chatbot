@@ -1025,6 +1025,7 @@ def run_pipeline(
                         "token_usage": final_token_usage,
                         "api_usage_records": final_api_records,
                         "stage_timings_ms": telemetry.get("stage_timings_ms", {}),
+                        "error_type": telemetry.get("error_type"),
                         "embedding_latency_ms": telemetry.get("embedding_latency_ms"),
                         "vector_search_latency_ms": telemetry.get("vector_search_latency_ms"),
                         "generation_latency_ms": telemetry.get("generation_latency_ms"),
@@ -1060,6 +1061,7 @@ def run_pipeline(
         ):
             final_state = _invoke_traced(pre_input)
     except Exception as exc:
+        telemetry["error_type"] = type(exc).__name__
         try:
             exc._rag_telemetry = {
                 "request_id": telemetry.get("request_id", fallback_req_id),
