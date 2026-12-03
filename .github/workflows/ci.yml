@@ -71,7 +71,7 @@ jobs:
     env:
       VERCEL_ORG_ID: team_WpC28j5KqTkXXS5HZonc4qek
       VERCEL_PROJECT_ID: prj_DUhB3eVS0koMipgz6hoAJg004zCV
-      VERCEL_CLI_VERSION: 68.2.0
+      VERCEL_CLI_VERSION: 65.12.1
     steps:
       - uses: actions/checkout@v4
 
