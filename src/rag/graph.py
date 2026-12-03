@@ -67,6 +67,7 @@ class GraphState(TypedDict, total=False):
     request_id: str
     conversation_id: str | None
     user_hash: str | None
+    performance_telemetry: dict[str, Any]
 
 
 @lru_cache(maxsize=2)
@@ -525,6 +526,10 @@ def build_rag_graph(
                     }
                 )
                 return {
+                    "performance_telemetry": {
+                        **(state.get("performance_telemetry") or {}),
+                        "embedding_latency_ms": (bag.get("embedding_latency_ms") if bag is not None else None),
+                    },
                     "cache_status": "semantic",
                     "answer": sem_hit.answer,
                     "sources": sem_hit.sources,
@@ -549,6 +554,11 @@ def build_rag_graph(
             }
         )
         return {
+            "performance_telemetry": {
+                **(state.get("performance_telemetry") or {}),
+                "embedding_latency_ms": (bag.get("embedding_latency_ms") if bag is not None else None),
+                "vector_search_latency_ms": (bag.get("vector_search_latency_ms") if bag is not None else None),
+            },
             "contexts": contexts,
             "query_embedding": query_vec,
             "cache_status": "miss",
@@ -734,6 +744,10 @@ def build_rag_graph(
             }
         )
         return {
+            "performance_telemetry": {
+                **(state.get("performance_telemetry") or {}),
+                **llm_result.performance_metrics,
+            },
             "answer": answer,
             "flags": flags,
             "token_usage": usage,
@@ -856,15 +870,21 @@ def build_rag_graph(
     def _with_stage_timing(stage_name: str, node_fn: Any) -> Any:
         def _timed(state: GraphState) -> GraphState:
             stage_started = time.perf_counter()
+            updates: GraphState = {}
             try:
-                return node_fn(state)
+                updates = node_fn(state)
+                return updates
             finally:
                 elapsed = round((time.perf_counter() - stage_started) * 1000.0, 2)
                 bag = _ACTIVE_TELEMETRY.get()
+                current_perf = dict(state.get("performance_telemetry") or {})
+                current_perf.update(updates.get("performance_telemetry") or {})
+                stage_timings = dict(current_perf.get("stage_timings_ms") or {})
+                stage_timings[stage_name] = round(float(stage_timings.get(stage_name, 0.0)) + elapsed, 2)
+                current_perf["stage_timings_ms"] = stage_timings
+                updates["performance_telemetry"] = current_perf
                 if bag is not None:
-                    timings = dict(bag.get("stage_timings_ms") or {})
-                    timings[stage_name] = round(float(timings.get(stage_name, 0.0)) + elapsed, 2)
-                    bag["stage_timings_ms"] = timings
+                    bag["stage_timings_ms"] = stage_timings
         return _timed
 
     input_guardrail_node = _with_stage_timing("input_guardrail", input_guardrail_node)
@@ -1021,6 +1041,7 @@ def run_pipeline(
                 final_api_records = (
                     result_state.get("api_usage_records") or telemetry.get("api_usage_records", [])
                 )
+                final_performance = result_state.get("performance_telemetry") or {}
                 current_run.add_metadata(
                     {
                         "request_id": effective_request_id,
@@ -1029,11 +1050,12 @@ def run_pipeline(
                         "pricing_tier": cfg.gemini_pricing_tier,
                         "token_usage": final_token_usage,
                         "api_usage_records": final_api_records,
-                        "stage_timings_ms": telemetry.get("stage_timings_ms", {}),
+                        "stage_timings_ms": final_performance.get("stage_timings_ms") or telemetry.get("stage_timings_ms", {}),
                         "error_type": telemetry.get("error_type"),
-                        "embedding_latency_ms": telemetry.get("embedding_latency_ms"),
-                        "vector_search_latency_ms": telemetry.get("vector_search_latency_ms"),
-                        "generation_latency_ms": telemetry.get("generation_latency_ms"),
+                        "embedding_latency_ms": final_performance.get("embedding_latency_ms", telemetry.get("embedding_latency_ms")),
+                        "vector_search_latency_ms": final_performance.get("vector_search_latency_ms", telemetry.get("vector_search_latency_ms")),
+                        "generation_latency_ms": final_performance.get("generation_duration_ms", telemetry.get("generation_latency_ms")),
+                        **{k: v for k, v in final_performance.items() if k != "stage_timings_ms"},
                         **{k: v for k, v in telemetry.items() if k.startswith("generation_")},
                         "retrieval_stats": (
                             result_state.get("retrieval_stats") or telemetry.get("retrieval_stats", {})
