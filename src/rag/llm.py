@@ -274,6 +274,7 @@ def generate_structured(
                     if chunk_intervals_ms else None,
                     "inter_chunk_p95_ms": round(sorted(chunk_intervals_ms)[int((len(chunk_intervals_ms) - 1) * 0.95)], 2)
                     if chunk_intervals_ms else None,
+                    "generation_duration_ms": round((time.perf_counter() - started_at) * 1000.0, 2),
                     "generation_chunk_count": len(text_parts),
                     "streaming_metadata_available": True,
                 }
@@ -289,6 +290,7 @@ def generate_structured(
                     "model_ttft_ms": None,
                     "inter_chunk_avg_ms": None,
                     "inter_chunk_p95_ms": None,
+                    "generation_duration_ms": None,
                     "generation_chunk_count": None,
                     "streaming_metadata_available": False,
                 }
