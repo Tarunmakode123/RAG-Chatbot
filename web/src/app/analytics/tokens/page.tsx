@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, ExternalLink, ChevronDown, Activity, Info,
@@ -144,11 +144,11 @@ export default function TokensAnalyticsPage() {
     || Boolean(summary.output_tokens_by_modality && Object.keys(summary.output_tokens_by_modality).length);
   const pricing = Object.values(data?.pricing_catalog ?? {});
   const modelOptions = Array.from(new Set(runs.map((run) => run.model_used).filter((model): model is string => Boolean(model)))).sort();
-  const filteredRuns = useMemo(() => runs.filter((run) => {
+  const filteredRuns = runs.filter((run) => {
     const matchesModel = modelFilter === "all" || run.model_used === modelFilter;
     const matchesStatus = statusFilter === "all" || (statusFilter === "failed" ? run.error : !run.error);
     return matchesModel && matchesStatus;
-  }), [runs, modelFilter, statusFilter]);
+  });
   const visibleRuns = showAllRuns ? filteredRuns : filteredRuns.slice(0, 8);
 
   function exportUsageCsv() {
