@@ -1005,7 +1005,8 @@ def summarize_normalized_runs(
             emb_call_known_vals.append(int(et))
 
     embedding_metadata_complete = emb_missing_count == 0
-    if emb_missing_count > 0 and not emb_call_known_vals:
+    if emb_missing_count > 0:
+        # A partial sum must never be presented as the complete embedding total.
         total_embedding_tokens: int | None = None
     elif total_embedding_calls == 0:
         total_embedding_tokens = 0
@@ -1401,11 +1402,10 @@ def summarize_normalized_runs(
             est_cost = 0.0
             paid_est_cost = 0.0
             cost_status = "complete"
-        elif any(c is None for c in components):
-            known_parts = [float(c) for c in components if c is not None]
-            est_cost = round(sum(known_parts), 6) if known_parts else None
-            paid_known = [float(c) for c in paid_components if c is not None]
-            paid_est_cost = round(sum(paid_known), 6) if paid_known else None
+        elif any(c is None for c in components) or "incomplete_metadata" in cost_statuses:
+            # Do not turn known partial components (including Free Tier $0) into a misleading total.
+            est_cost = None
+            paid_est_cost = None
             cost_status = "incomplete_metadata"
         else:
             est_cost = round(sum(float(c) for c in components if c is not None), 6)
