@@ -155,7 +155,7 @@ export default function TokensAnalyticsPage() {
     const columns = ["request_id", "timestamp", "model", "prompt_tokens", "output_tokens", "embedding_tokens", "rag_total_tokens", "estimated_cost_usd", "cost_status", "pricing_tier", "latency_ms", "cache_status", "status"];
     const escapeCsv = (value: unknown) => {
       const text = value === null || value === undefined ? "" : String(value);
-      return /[",\\r\\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
     };
     const rows = filteredRuns.map((run) => [
       run.request_id ?? run.run_id, run.timestamp, run.model_used ?? "", run.prompt_tokens,
@@ -163,7 +163,7 @@ export default function TokensAnalyticsPage() {
       run.estimated_cost_usd, run.cost_status ?? "", run.pricing_tier ?? "",
       run.latency_ms, run.cache_status ?? "", run.error ? "failed" : "success",
     ]);
-    const csv = [columns, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\\r\\n");
+    const csv = [columns, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
