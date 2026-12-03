@@ -112,6 +112,23 @@ export default function TokensAnalyticsPage() {
   const dailyUsage = data?.daily_usage ?? [];
   const userBreakdown = data?.user_breakdown ?? [];
   const budget = data?.budget;
+  const hasBudgetLimit = budget?.daily_limit_usd != null || budget?.monthly_limit_usd != null;
+  const todayHasRequests = (budget?.today_requests ?? 0) > 0;
+  const dailyCostIncomplete = budget?.daily_limit_usd != null && todayHasRequests && !budget.today_cost_complete;
+  const monthlyCostIncomplete = budget?.monthly_limit_usd != null && budget.month_to_date_cost_complete === false;
+  const budgetDataIncomplete = dailyCostIncomplete || monthlyCostIncomplete;
+  const overBudget = (budget?.daily_utilization ?? 0) >= 1
+    || (budget?.month_to_date_utilization ?? 0) >= 1
+    || (budget?.monthly_utilization ?? 0) >= 1;
+  const budgetOutlook = !hasBudgetLimit
+    ? { value: "Not configured", helper: "Set a daily or monthly spending limit to enable monitoring.", accent: "slate" as const }
+    : budgetDataIncomplete
+      ? { value: "Insufficient data", helper: "Usage exists, but cost telemetry is incomplete for a configured budget.", accent: "amber" as const }
+      : overBudget
+        ? { value: "Over budget", helper: "Recorded or projected spending has reached or exceeded a configured limit.", accent: "amber" as const }
+        : budget?.warning
+          ? { value: "Near limit", helper: "Spending has reached at least 80% of a configured limit.", accent: "amber" as const }
+          : { value: "Within limit", helper: "Available cost data is below the configured budget thresholds.", accent: "teal" as const };
 
   if (loading && !summary) return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">Loading token and cost analytics…</div>;
   if (!summary) return <div className="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Token and cost telemetry is currently unavailable{errorMsg ? `: ${errorMsg}` : "."}</div>;
@@ -227,10 +244,11 @@ export default function TokensAnalyticsPage() {
           <MetricCard label="Month-to-date spend" value={fmtUsd(budget?.month_to_date_spend_usd)} helper={budget?.month_to_date_utilization == null ? "Incomplete month data or limit not set" : `${(budget.month_to_date_utilization * 100).toFixed(1)}% of monthly limit`} />
           <MetricCard label="Projected monthly spend" value={fmtUsd(budget?.projected_monthly_usd)} helper={`${budget?.projection_basis_days ?? 0} complete day(s) used for average`} />
           <MetricCard label="Monthly budget" value={fmtUsd(budget?.monthly_limit_usd)} helper={budget?.monthly_utilization == null ? "Monthly limit not configured" : `${(budget.monthly_utilization * 100).toFixed(1)}% projected utilization`} />
-          <MetricCard label="Budget outlook" value={budget?.warning ? "Near limit" : "Within limit"} helper="Warning threshold: 80% of daily or monthly limit" accent={budget?.warning ? "amber" : "teal"} />
+          <MetricCard label="Budget outlook" value={budgetOutlook.value} helper={budgetOutlook.helper} accent={budgetOutlook.accent} />
         </div>
         {budget?.warning && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Budget warning: daily spend, month-to-date spend, or projected monthly spend has reached at least 80% of its configured limit.</p>}
-        {!budget?.daily_limit_usd && !budget?.monthly_limit_usd && <p className="mt-3 text-xs text-slate-500">Budgets are not configured yet. Set the two environment variables in the backend deployment to activate monitoring.</p>}
+        {!hasBudgetLimit && <p className="mt-3 text-xs text-slate-500">Budget monitoring is inactive until DAILY_COST_BUDGET_USD or MONTHLY_COST_BUDGET_USD is configured in the backend deployment.</p>}
+        {budgetDataIncomplete && <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">Budget status is withheld because one or more configured periods have incomplete cost telemetry. A recorded Free Tier cost of $0 remains a valid cost when telemetry is marked complete.</p>}
       </Panel>
       <Panel title="Period-over-period cost comparison" subtitle="Compares the first and second halves of the selected analytics window using complete-cost days only.">
         <div className="grid gap-3 sm:grid-cols-3">
