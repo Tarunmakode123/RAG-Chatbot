@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from api.index import create_app
 from src.rag.analytics import (
     deduplicate_api_usage_records,
+    classify_budget_outlook,
     estimate_cost_usd,
     fetch_analytics_snapshot,
     merge_and_deduplicate_runs,
@@ -1009,3 +1010,35 @@ def test_paid_tier_cost_stays_partial_when_reasoning_metadata_is_missing() -> No
     )
     assert result["cost_status"] == "partial_missing_reasoning"
     assert result["total_cost_usd"] is not None
+
+
+def test_budget_outlook_classification_states() -> None:
+    common = dict(
+        daily_limit_usd=10.0, monthly_limit_usd=None, today_requests=1,
+        today_cost_complete=True, daily_utilization=0.25,
+        month_to_date_cost_complete=True, month_to_date_utilization=None,
+        monthly_utilization=None,
+    )
+    assert classify_budget_outlook(**common) == "within_limit"
+    assert classify_budget_outlook(**{**common, "daily_utilization": 0.80}) == "near_limit"
+    assert classify_budget_outlook(**{**common, "daily_utilization": 1.0}) == "over_budget"
+    assert classify_budget_outlook(**{**common, "today_cost_complete": False}) == "insufficient_data"
+    assert classify_budget_outlook(**{**common, "daily_limit_usd": None, "monthly_limit_usd": None}) == "not_configured"
+
+
+def test_budget_outlook_accepts_complete_free_tier_zero_cost() -> None:
+    assert classify_budget_outlook(
+        daily_limit_usd=5.0, monthly_limit_usd=None, today_requests=4,
+        today_cost_complete=True, daily_utilization=0.0,
+        month_to_date_cost_complete=True, month_to_date_utilization=None,
+        monthly_utilization=None,
+    ) == "within_limit"
+
+
+def test_budget_outlook_monthly_incomplete_data_is_not_within_limit() -> None:
+    assert classify_budget_outlook(
+        daily_limit_usd=None, monthly_limit_usd=100.0, today_requests=0,
+        today_cost_complete=True, daily_utilization=None,
+        month_to_date_cost_complete=False, month_to_date_utilization=None,
+        monthly_utilization=None,
+    ) == "insufficient_data"
