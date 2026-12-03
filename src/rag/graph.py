@@ -445,12 +445,16 @@ def build_rag_graph(
         conv_id = state.get("conversation_id")
 
         try:
+            embedding_started = time.perf_counter()
             query_vec, raw_embed_usage = embed_query_with_usage(
                 retrieval_query,
                 api_key=api_key,
                 model=embed_model,
                 client=genai_client,
             )
+            bag = _ACTIVE_TELEMETRY.get()
+            if bag is not None:
+                bag["embedding_latency_ms"] = round((time.perf_counter() - embedding_started) * 1000.0, 2)
         except Exception as exc:
             failed_emb_usage = {
                 "embedding_calls": 1,
@@ -530,7 +534,11 @@ def build_rag_graph(
                     "api_usage_records": records,
                 }
 
+        retrieval_started = time.perf_counter()
         contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
+        bag = _ACTIVE_TELEMETRY.get()
+        if bag is not None:
+            bag["vector_search_latency_ms"] = round((time.perf_counter() - retrieval_started) * 1000.0, 2)
         _attach_span_metadata(
             {
                 "embed_model": embed_model,
@@ -690,6 +698,13 @@ def build_rag_graph(
             if "not_found_in_context" not in flags:
                 flags.append("not_found_in_context")
 
+        _record_active_telemetry(
+            generation_latency_ms=(
+                round(sum(float(v) for v in llm_result.performance_metrics.values() if isinstance(v, (int, float))), 2)
+                if llm_result.performance_metrics else None
+            ),
+            **{f"generation_{k}": v for k, v in llm_result.performance_metrics.items()},
+        )
         usage = _merge_usage(state.get("token_usage", {}), llm_result.token_usage)
         records = list(state.get("api_usage_records", []))
         new_gen_records: list[dict[str, Any]] = []
@@ -840,6 +855,28 @@ def build_rag_graph(
             return "output_guardrail"
         return "generate"
 
+    # Wrap graph nodes once to capture stage durations without changing node behavior.
+    def _with_stage_timing(stage_name: str, node_fn: Any) -> Any:
+        def _timed(state: GraphState) -> GraphState:
+            stage_started = time.perf_counter()
+            try:
+                return node_fn(state)
+            finally:
+                elapsed = round((time.perf_counter() - stage_started) * 1000.0, 2)
+                bag = _ACTIVE_TELEMETRY.get()
+                if bag is not None:
+                    timings = dict(bag.get("stage_timings_ms") or {})
+                    timings[stage_name] = round(float(timings.get(stage_name, 0.0)) + elapsed, 2)
+                    bag["stage_timings_ms"] = timings
+        return _timed
+
+    input_guardrail_node = _with_stage_timing("input_guardrail", input_guardrail_node)
+    retrieve_node = _with_stage_timing("retrieval_pipeline", retrieve_node)
+    grade_context_node = _with_stage_timing("context_processing", grade_context_node)
+    generate_node = _with_stage_timing("llm_generation", generate_node)
+    output_guardrail_node = _with_stage_timing("output_guardrail", output_guardrail_node)
+    respond_node = _with_stage_timing("response_finalization", respond_node)
+
     builder = StateGraph(GraphState)
     builder.add_node("input_guardrail", input_guardrail_node)
     builder.add_node("retrieve", retrieve_node)
@@ -926,6 +963,7 @@ def run_pipeline(
         "token_usage": {},
         "api_usage_records": [],
         "retrieval_stats": {},
+        "stage_timings_ms": {},
         "flags": list(pre_flags),
         "blocked_reason": None,
         "cache_status": "miss",
@@ -989,6 +1027,11 @@ def run_pipeline(
                         "pricing_tier": cfg.gemini_pricing_tier,
                         "token_usage": final_token_usage,
                         "api_usage_records": final_api_records,
+                        "stage_timings_ms": telemetry.get("stage_timings_ms", {}),
+                        "embedding_latency_ms": telemetry.get("embedding_latency_ms"),
+                        "vector_search_latency_ms": telemetry.get("vector_search_latency_ms"),
+                        "generation_latency_ms": telemetry.get("generation_latency_ms"),
+                        **{k: v for k, v in telemetry.items() if k.startswith("generation_")},
                         "retrieval_stats": (
                             result_state.get("retrieval_stats") or telemetry.get("retrieval_stats", {})
                         ),
@@ -1050,5 +1093,10 @@ def run_pipeline(
             "cache_status": final_state.get("cache_status", "miss"),
             "model_used": final_state.get("model_used", cfg.gemini_model),
             "pricing_tier": cfg.gemini_pricing_tier,
+            "stage_timings_ms": telemetry.get("stage_timings_ms", {}),
+            "embedding_latency_ms": telemetry.get("embedding_latency_ms"),
+            "vector_search_latency_ms": telemetry.get("vector_search_latency_ms"),
+            "generation_latency_ms": telemetry.get("generation_latency_ms"),
+            **{k: v for k, v in telemetry.items() if k.startswith("generation_")},
         },
     )
