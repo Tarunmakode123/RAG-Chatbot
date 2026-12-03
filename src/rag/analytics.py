@@ -1562,13 +1562,6 @@ def summarize_normalized_runs(
         "avg_cache_miss_latency_ms": round(sum(cache_miss_latencies) / len(cache_miss_latencies), 2) if cache_miss_latencies else None,
         "avg_generation_duration_ms": round(sum(generation_values) / len(generation_values), 2) if generation_values else None,
         "streaming_samples": streaming_samples,
-        "avg_embedding_latency_ms": round(sum(embedding_stage_values) / len(embedding_stage_values), 2) if embedding_stage_values else None,
-        "avg_vector_search_latency_ms": round(sum(vector_stage_values) / len(vector_stage_values), 2) if vector_stage_values else None,
-        "exact_cache_hits": len(exact_cache_records),
-        "semantic_cache_hits": len(semantic_cache_records),
-        "avg_cache_hit_latency_ms": round(sum(cache_hit_latencies) / len(cache_hit_latencies), 2) if cache_hit_latencies else None,
-        "avg_cache_miss_latency_ms": round(sum(cache_miss_latencies) / len(cache_miss_latencies), 2) if cache_miss_latencies else None,
-
         # A. Retrieval / Embedding Tokens
         "embedding_tokens": total_embedding_tokens,
         "embedding_metadata_complete": embedding_metadata_complete,
