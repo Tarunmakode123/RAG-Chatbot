@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft, ExternalLink, ChevronDown, Activity, Info,
@@ -104,6 +104,8 @@ function Diagnostics({ children }: { children: React.ReactNode }) {
 export default function TokensAnalyticsPage() {
   const { data, loading, errorMsg, langsmithUrl, geminiUsageUrl } = useAnalytics();
   const [showAllRuns, setShowAllRuns] = useState(false);
+  const [modelFilter, setModelFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
   const summary = data?.live_summary;
   const runs = data?.recent_runs ?? [];
   const models = data?.model_breakdown ?? [];
@@ -141,7 +143,39 @@ export default function TokensAnalyticsPage() {
     || Boolean(summary.input_tokens_by_modality && Object.keys(summary.input_tokens_by_modality).length)
     || Boolean(summary.output_tokens_by_modality && Object.keys(summary.output_tokens_by_modality).length);
   const pricing = Object.values(data?.pricing_catalog ?? {});
-  const visibleRuns = showAllRuns ? runs : runs.slice(0, 8);
+  const modelOptions = Array.from(new Set(runs.map((run) => run.model_used).filter((model): model is string => Boolean(model)))).sort();
+  const filteredRuns = useMemo(() => runs.filter((run) => {
+    const matchesModel = modelFilter === "all" || run.model_used === modelFilter;
+    const matchesStatus = statusFilter === "all" || (statusFilter === "failed" ? run.error : !run.error);
+    return matchesModel && matchesStatus;
+  }), [runs, modelFilter, statusFilter]);
+  const visibleRuns = showAllRuns ? filteredRuns : filteredRuns.slice(0, 8);
+
+  function exportUsageCsv() {
+    const columns = ["request_id", "timestamp", "model", "prompt_tokens", "output_tokens", "embedding_tokens", "rag_total_tokens", "estimated_cost_usd", "cost_status", "pricing_tier", "latency_ms", "cache_status", "status"];
+    const escapeCsv = (value: unknown) => {
+      const raw = value === null || value === undefined ? "" : String(value);
+      // Prevent spreadsheet formula injection when CSV cells are opened in Excel/Sheets.
+      const safe = /^[\\s]*[=+\\-@]/.test(raw) ? `'${raw}` : raw;
+      return /[",\\r\\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+    const rows = filteredRuns.map((run) => [
+      run.request_id ?? run.run_id, run.timestamp, run.model_used ?? "", run.prompt_tokens,
+      run.output_tokens, run.embedding_tokens, run.combined_total_tokens ?? run.total_tokens,
+      run.estimated_cost_usd, run.cost_status ?? "", run.pricing_tier ?? "",
+      run.latency_ms, run.cache_status ?? "", run.error ? "failed" : "success",
+    ]);
+    const csv = [columns, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `token-cost-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
 
   const costRows = models.filter((m) => m.estimated_cost_usd !== null && m.estimated_cost_usd !== undefined);
   const maxModelCost = Math.max(0, ...costRows.map((m) => m.estimated_cost_usd ?? 0));
@@ -259,7 +293,26 @@ export default function TokensAnalyticsPage() {
         </Panel>
       </section>
 
-      <Panel title="Recent API activity" subtitle="Request-level details for debugging. The table uses recorded traces; it does not invent missing usage for failed requests.">
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-wrap gap-2">
+          <label className="text-[11px] font-medium text-slate-500">Model
+            <select value={modelFilter} onChange={(event) => { setModelFilter(event.target.value); setShowAllRuns(false); }} className="mt-1 block min-w-40 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+              <option value="all">All models</option>{modelOptions.map((model) => <option key={model} value={model}>{model}</option>)}
+            </select>
+          </label>
+          <label className="text-[11px] font-medium text-slate-500">Request status
+            <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setShowAllRuns(false); }} className="mt-1 block min-w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+              <option value="all">All statuses</option><option value="success">Successful</option><option value="failed">Failed</option>
+            </select>
+          </label>
+        </div>
+        <div className="flex items-center gap-3">
+          <p className="text-[11px] text-slate-500">{filteredRuns.length} of {runs.length} requests</p>
+          <button type="button" onClick={exportUsageCsv} disabled={filteredRuns.length === 0} className="rounded-xl bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-teal-500 dark:text-slate-950">Export CSV</button>
+        </div>
+      </div>
+
+      <Panel title="Recent API activity" subtitle="Filter requests by model or outcome, then export the matching rows. Missing usage and cost remain blank in the CSV rather than being reported as zero.">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1300px] text-left text-xs">
             <thead><tr className="border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-700">{["Request","Time","Model","Input","Output","Embedding","RAG total","Est. cost","Pricing tier","Cost status","Latency","Cache","Status"].map((h) => <th key={h} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead>
@@ -285,7 +338,7 @@ export default function TokensAnalyticsPage() {
             </tbody>
           </table>
         </div>
-        {runs.length > 8 && <button type="button" onClick={() => setShowAllRuns((v) => !v)} className="mt-3 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400">{showAllRuns ? "Show fewer requests" : `Show all ${runs.length} requests`}</button>}
+        {filteredRuns.length > 8 && <button type="button" onClick={() => setShowAllRuns((v) => !v)} className="mt-3 text-xs font-semibold text-teal-700 hover:underline dark:text-teal-400">{showAllRuns ? "Show fewer requests" : `Show all ${filteredRuns.length} requests`}</button>}
       </Panel>
 
       <Diagnostics>
