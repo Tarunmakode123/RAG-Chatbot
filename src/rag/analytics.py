@@ -1847,6 +1847,38 @@ def fetch_analytics_snapshot(
             bucket["embedding_cost_usd"] = round(bucket["embedding_cost_usd"] + float(emb_cost), 8)
             bucket["generator_cost_usd"] = round(bucket["generator_cost_usd"] + float(gen_cost), 8)
             bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"] + float(emb_cost) + float(gen_cost), 8)
+    daily_performance_map: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        raw_ts = str(rec.get("timestamp") or "")
+        if not raw_ts:
+            continue
+        try:
+            day = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).date().isoformat()
+        except ValueError:
+            continue
+        bucket = daily_performance_map.setdefault(day, {
+            "date": day, "requests": 0, "successful_requests": 0,
+            "failed_requests": 0, "latency_values": [],
+            "cache_hits": 0, "retries": 0,
+        })
+        bucket["requests"] += 1
+        bucket["successful_requests"] += int(not rec.get("error"))
+        bucket["failed_requests"] += int(bool(rec.get("error")))
+        if float(rec.get("latency_ms") or 0) > 0:
+            bucket["latency_values"].append(float(rec["latency_ms"]))
+        bucket["cache_hits"] += int(rec.get("cache_status") in {"exact", "semantic"})
+        bucket["retries"] += int(rec.get("retry_count", rec.get("llm_retries", 0)) or 0)
+    daily_performance = []
+    for day in sorted(daily_performance_map):
+        bucket = daily_performance_map[day]
+        vals = bucket.pop("latency_values")
+        daily_performance.append({
+            **bucket,
+            "avg_latency_ms": round(sum(vals) / len(vals), 2) if vals else None,
+            "p95_latency_ms": _percentile(vals, 95) if vals else None,
+            "cache_hit_rate": round(bucket["cache_hits"] / bucket["requests"], 4) if bucket["requests"] else None,
+        })
+
     daily_usage = [daily_usage_map[k] for k in sorted(daily_usage_map)]
     today = datetime.now(UTC).date().isoformat()
     today_usage = next((d for d in daily_usage if d["date"] == today), None)
@@ -2085,6 +2117,7 @@ def fetch_analytics_snapshot(
         "model_breakdown": model_breakdown,
         "user_breakdown": user_breakdown,
         "daily_usage": daily_usage,
+        "daily_performance": daily_performance,
         "budget": budget_status,
         "experiments": experiments,
         "recent_runs": recent_runs,
