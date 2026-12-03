@@ -109,6 +109,13 @@ export interface SummaryMetrics {
   p95_model_ttft_ms?: number | null;
   avg_inter_chunk_latency_ms?: number | null;
   p95_inter_chunk_latency_ms?: number | null;
+  avg_embedding_latency_ms?: number | null;
+  avg_vector_search_latency_ms?: number | null;
+  exact_cache_hits?: number;
+  semantic_cache_hits?: number;
+  avg_cache_hit_latency_ms?: number | null;
+  avg_cache_miss_latency_ms?: number | null;
+  throughput_per_minute?: number;
   avg_generation_duration_ms?: number | null;
   streaming_samples?: number;
   guardrail_block_count: number;
