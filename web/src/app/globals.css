@@ -21,3 +21,65 @@
   background-image: radial-gradient(rgba(45, 212, 191, 0.08) 1px, transparent 1px);
   background-size: 24px 24px;
 }
+
+
+/* Small-screen defaults shared by the portal, chat and observability pages. */
+html,
+body {
+  width: 100%;
+  min-width: 320px;
+  overflow-x: hidden;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+select,
+input {
+  touch-action: manipulation;
+}
+
+@media (max-width: 640px) {
+  body {
+    font-size: 14px;
+  }
+
+  main {
+    min-width: 0;
+  }
+
+  main .overflow-x-auto {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+
+  main table {
+    white-space: nowrap;
+  }
+
+  main h1 {
+    overflow-wrap: anywhere;
+  }
+
+  main section,
+  main article {
+    min-width: 0;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  .safe-area-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
