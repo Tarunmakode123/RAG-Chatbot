@@ -249,8 +249,10 @@ class TokenQuotaManager:
         unverified_emb: int,
         ttl: int,
         last_request_tokens: dict[str, Any] | None = None,
+        limit_tokens: int | None = None,
     ) -> QuotaStatus:
-        remaining = max(0, self.daily_limit_tokens - used)
+        effective_limit = max(100, int(limit_tokens or self.daily_limit_tokens))
+        remaining = max(0, effective_limit - used)
         emb_complete = unverified_emb == 0
         reported_emb: int | None = None if (not emb_complete and emb_used == 0) else emb_used
         combined_rag: int | None = (
@@ -263,7 +265,7 @@ class TokenQuotaManager:
         )
         return QuotaStatus(
             user_hash=user_hash,
-            limit_tokens=self.daily_limit_tokens,
+            limit_tokens=effective_limit,
             used_tokens=used,
             remaining_tokens=remaining,
             reset_in_seconds=max(1, int(ttl)),
@@ -276,7 +278,7 @@ class TokenQuotaManager:
             last_request_tokens=last_request_tokens,
         )
 
-    def check_available(self, raw_user_id: str) -> QuotaStatus:
+    def check_available(self, raw_user_id: str, *, limit_tokens: int | None = None) -> QuotaStatus:
         """Check whether the user still has remaining daily token budget."""
         user_hash = self.hash_user_id(raw_user_id)
 
@@ -302,6 +304,7 @@ class TokenQuotaManager:
                     emb_used=emb_used,
                     unverified_emb=unverified_emb,
                     ttl=ttl,
+                    limit_tokens=limit_tokens,
                 )
             except Exception:  # noqa: BLE001 - fall back to in-memory if Redis blips
                 pass
@@ -325,6 +328,7 @@ class TokenQuotaManager:
                 emb_used=int(entry["emb"]),
                 unverified_emb=int(entry["unverified_emb"]),
                 ttl=max(1, int(entry["expires_at"] - now)),
+                limit_tokens=limit_tokens,
             )
 
     def _mark_seen_request(self, request_id: str | None) -> bool:
@@ -347,6 +351,7 @@ class TokenQuotaManager:
         api_usage_records: list[dict[str, Any]] | None = None,
         token_usage: dict[str, Any] | None = None,
         request_id: str | None = None,
+        limit_tokens: int | None = None,
     ) -> QuotaStatus:
         """Consume verified embedding + generator tokens idempotently and update separate counters."""
         breakdown = calculate_quota_usage_breakdown(
@@ -360,6 +365,7 @@ class TokenQuotaManager:
             embedding_tokens=breakdown["embedding_tokens"],
             request_id=request_id,
             last_request_tokens=breakdown,
+            limit_tokens=limit_tokens,
         )
 
     def consume(
@@ -371,6 +377,7 @@ class TokenQuotaManager:
         embedding_tokens: int | None = 0,
         request_id: str | None = None,
         last_request_tokens: dict[str, Any] | None = None,
+        limit_tokens: int | None = None,
     ) -> QuotaStatus:
         """Deduct verified tokens after Gemini calls and return updated quota status."""
         user_hash = self.hash_user_id(raw_user_id)
@@ -382,7 +389,7 @@ class TokenQuotaManager:
         with self._lock:
             is_new = self._mark_seen_request(request_id)
         if not is_new:
-            status = self.check_available(raw_user_id)
+            status = self.check_available(raw_user_id, limit_tokens=limit_tokens)
             if last_request_tokens is not None:
                 status.last_request_tokens = last_request_tokens
             return status
@@ -429,6 +436,7 @@ class TokenQuotaManager:
                         unverified_emb=unverified_emb,
                         ttl=ttl,
                         last_request_tokens=last_request_tokens,
+                        limit_tokens=limit_tokens,
                     )
                 status = self.check_available(raw_user_id)
                 status.last_request_tokens = last_request_tokens
@@ -460,4 +468,5 @@ class TokenQuotaManager:
                 unverified_emb=int(entry["unverified_emb"]),
                 ttl=max(1, int(entry["expires_at"] - now)),
                 last_request_tokens=last_request_tokens,
+                limit_tokens=limit_tokens,
             )
