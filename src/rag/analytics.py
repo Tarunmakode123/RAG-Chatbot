@@ -8,8 +8,8 @@ import math
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
 from typing import Any
+from urllib.parse import urlsplit
 
 from src.rag.config import Settings, get_settings
 from src.rag.logging_utils import get_langsmith_client
@@ -2049,6 +2049,12 @@ async def fetch_analytics_snapshot(
         for r in records[:25]
     ]
 
+    retrieval_records_for_payload = [
+        r for r in records
+        if r.get("kept_chunks", 0) > 0
+        or r.get("raw_chunks", 0) > 0
+        or r.get("not_found_hit")
+    ]
     retrieval_runs = [
         {
             "run_id": r["run_id"],
@@ -2073,7 +2079,7 @@ async def fetch_analytics_snapshot(
             "generation_duration_ms": r.get("generation_duration_ms"),
             "cache_status": r.get("cache_status"),
         }
-        for r in retrieval_records[:100]
+        for r in retrieval_records_for_payload[:100]
     ]
 
     model_buckets: dict[str, list[dict[str, Any]]] = {}
