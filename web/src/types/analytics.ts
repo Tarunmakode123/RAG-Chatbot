@@ -124,6 +124,9 @@ export interface SummaryMetrics {
   cache_hit_rate: number;
   avg_best_score?: number | null;
   avg_similarity_score?: number | null;
+  retrieval_score_distribution?: Array<{ label: string; count: number }>;
+  retrieval_query_count?: number;
+  retrieval_not_found_count?: number;
   avg_raw_chunks?: number;
   avg_kept_chunks?: number;
   pruned_count?: number;
@@ -173,6 +176,13 @@ export interface RecentRun {
   user_hash?: string;
   timestamp: string;
   latency_ms: number;
+  best_score?: number | null;
+  avg_chunk_score?: number | null;
+  raw_chunks?: number;
+  kept_chunks?: number;
+  context_pruned?: boolean;
+  not_found_hit?: boolean;
+  blocked_reason?: string | null;
   stage_timings_ms?: Record<string, number>;
   embedding_latency_ms?: number | null;
   vector_search_latency_ms?: number | null;
