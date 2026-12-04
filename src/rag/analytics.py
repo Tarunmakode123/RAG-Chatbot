@@ -295,8 +295,15 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
     """Normalize a LangSmith Run object into traceable anonymized metric fields."""
     cfg = settings or get_settings()
     extra = getattr(run, "extra", None) or {}
-    metadata = extra.get("metadata") or {}
+    if not isinstance(extra, dict):
+        extra = {}
+    # SmithDB exposes metadata as a first-class run field.
+    metadata = getattr(run, "metadata", None) or extra.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
     outputs = getattr(run, "outputs", None) or {}
+    if not isinstance(outputs, dict):
+        outputs = {}
 
     usage = metadata.get("token_usage") or outputs.get("token_usage") or {}
     if not isinstance(usage, dict) and isinstance(outputs.get("metadata"), dict):
@@ -593,24 +600,26 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
 
     tags = list(getattr(run, "tags", None) or [])
     feedback_stats = getattr(run, "feedback_stats", None) or {}
+    if not isinstance(feedback_stats, dict):
+        feedback_stats = {}
+
+    def feedback_average(key: str) -> float | None:
+        stat = feedback_stats.get(key)
+        if isinstance(stat, dict) and stat.get("avg") is not None:
+            try:
+                return float(stat["avg"])
+            except (TypeError, ValueError):
+                return None
+        return None
 
     thumbs_score: float | None = None
-    if isinstance(feedback_stats.get("user_thumbs"), dict):
-        avg_val = feedback_stats["user_thumbs"].get("avg")
-        if avg_val is not None:
-            thumbs_score = float(avg_val)
+    thumbs_score = feedback_average("user_thumbs")
 
     faithfulness_score: float | None = None
-    if isinstance(feedback_stats.get("online_faithfulness"), dict):
-        avg_val = feedback_stats["online_faithfulness"].get("avg")
-        if avg_val is not None:
-            faithfulness_score = float(avg_val)
+    faithfulness_score = feedback_average("online_faithfulness")
 
     relevancy_score: float | None = None
-    if isinstance(feedback_stats.get("online_answer_relevancy"), dict):
-        avg_val = feedback_stats["online_answer_relevancy"].get("avg")
-        if avg_val is not None:
-            relevancy_score = float(avg_val)
+    relevancy_score = feedback_average("online_answer_relevancy")
 
     retrieval_stats = metadata.get("retrieval_stats") or {}
     if not isinstance(retrieval_stats, dict):
@@ -741,6 +750,9 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
         "thumbs_score": thumbs_score,
         "faithfulness_score": faithfulness_score,
         "relevancy_score": relevancy_score,
+        "policy_correctness_score": feedback_average("online_policy_correctness"),
+        "citation_quality_score": feedback_average("online_citation_quality"),
+        "safe_refusal_score": feedback_average("online_safe_refusal"),
     }
 
 
@@ -1551,6 +1563,9 @@ def summarize_normalized_runs(
     rel_vals = [
         r["relevancy_score"] for r in query_records if r.get("relevancy_score") is not None
     ]
+    policy_vals = [r["policy_correctness_score"] for r in query_records if r.get("policy_correctness_score") is not None]
+    citation_vals = [r["citation_quality_score"] for r in query_records if r.get("citation_quality_score") is not None]
+    refusal_vals = [r["safe_refusal_score"] for r in query_records if r.get("safe_refusal_score") is not None]
     throughput_per_hour = round(distinct_queries / max(1, hours), 2)
 
     return {
@@ -1682,6 +1697,9 @@ def summarize_normalized_runs(
         "thumbs_up_rate": round(sum(thumbs_vals) / len(thumbs_vals), 4) if thumbs_vals else None,
         "avg_faithfulness": round(sum(faith_vals) / len(faith_vals), 4) if faith_vals else None,
         "avg_answer_relevancy": round(sum(rel_vals) / len(rel_vals), 4) if rel_vals else None,
+        "avg_policy_correctness": round(sum(policy_vals) / len(policy_vals), 4) if policy_vals else None,
+        "avg_citation_quality": round(sum(citation_vals) / len(citation_vals), 4) if citation_vals else None,
+        "avg_safe_refusal": round(sum(refusal_vals) / len(refusal_vals), 4) if refusal_vals else None,
     }
 
 
@@ -1764,9 +1782,9 @@ async def fetch_analytics_snapshot(
                 min_start_time=start_time,
                 page_size=min(max(limit, 1), 1000),
                 selects=[
-                    "ID", "START_TIME", "END_TIME", "ERROR", "EXTRA",
-                    "OUTPUTS", "TAGS", "PROMPT_TOKENS", "COMPLETION_TOKENS",
-                    "TOTAL_TOKENS",
+                    "ID", "START_TIME", "END_TIME", "ERROR", "EXTRA", "METADATA",
+                    "FEEDBACK_STATS", "OUTPUTS", "TAGS", "PROMPT_TOKENS",
+                    "COMPLETION_TOKENS", "TOTAL_TOKENS",
                 ],
             ):
                 raw_runs.append(run)
@@ -2045,6 +2063,11 @@ async def fetch_analytics_snapshot(
             "tags": r["tags"],
             "error": r["error"],
             "thumbs_score": r["thumbs_score"],
+            "faithfulness_score": r.get("faithfulness_score"),
+            "relevancy_score": r.get("relevancy_score"),
+            "policy_correctness_score": r.get("policy_correctness_score"),
+            "citation_quality_score": r.get("citation_quality_score"),
+            "safe_refusal_score": r.get("safe_refusal_score"),
         }
         for r in records[:100]
     ]
