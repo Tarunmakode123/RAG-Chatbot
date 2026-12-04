@@ -17,8 +17,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.rag.admin_auth import COOKIE_NAME, SESSION_SECONDS, authenticate_admin, create_admin_session, verify_admin_session  # noqa: E402
-from src.rag.admin_store import append_audit, get_user_controls, list_user_controls, save_user_control  # noqa: E402
+from src.rag.admin_auth import (  # noqa: E402
+    COOKIE_NAME,
+    SESSION_SECONDS,
+    authenticate_admin,
+    create_admin_session,
+    verify_admin_session,
+)
+from src.rag.admin_store import (  # noqa: E402
+    append_audit,
+    get_user_controls,
+    list_user_controls,
+    save_user_control,
+)
 from src.rag.analytics import fetch_analytics_snapshot  # noqa: E402
 from src.rag.config import Settings, get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
