@@ -175,6 +175,17 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
 
             <button
               type="button"
+              onClick={async () => {
+                await fetch("/api/admin/logout", { method: "POST" });
+                window.location.reload();
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Sign out
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
               aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
               className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-700 transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
