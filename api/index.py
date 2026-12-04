@@ -201,7 +201,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         result = mgr.check_available(raw_user, limit_tokens=limit)
         if controls.get("is_blocked"):
             result.allowed = False
-        _set_user_cookie(response, request)
         return result.to_dict()
 
     @application.post("/api/chat", response_model=ChatResponse)
@@ -280,7 +279,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         if response is not None:
             for h_key, h_val in post_quota.to_headers().items():
                 response.headers[h_key] = h_val
-            _set_user_cookie(response, request)
 
         log_event(
             "chat_completed",
