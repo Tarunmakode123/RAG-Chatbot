@@ -205,7 +205,7 @@ export default function SafetyAnalyticsPage() {
       <section className={card}>
         <div className="mb-4">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">Recent safety, quality &amp; feedback events</h3>
-          <p className={muted}>Up to 25 recent traces are available in the current analytics payload. Counts below are sample-based.</p>
+          <p className={muted}>Up to 100 recent traces are available in the current analytics payload. Event counts are sample-based.</p>
         </div>
         <div className="mb-3 flex flex-wrap gap-2">
           <div className="relative min-w-[220px] flex-1">
