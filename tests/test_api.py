@@ -216,3 +216,53 @@ def test_langsmith_trace_receives_no_raw_pii(monkeypatch) -> None:
     serialized_traces = json.dumps(captured_runs, default=str)
     assert raw_aadhaar not in serialized_traces
     assert "9876543210" not in serialized_traces
+
+
+
+def test_langsmith_feedback_includes_project_session_id(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from src.rag import logging_utils
+
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def create_feedback(self, **kwargs: object) -> SimpleNamespace:
+            captured.update(kwargs)
+            return SimpleNamespace(id="feedback-123")
+
+    monkeypatch.setattr(logging_utils, "get_langsmith_client", lambda settings=None: FakeClient())
+    monkeypatch.setattr(logging_utils, "get_langsmith_project_id", lambda settings=None: "project-uuid-123")
+    monkeypatch.setattr(logging_utils, "flush_langsmith", lambda client=None: None)
+
+    result = logging_utils.create_langsmith_run_feedback(
+        run_id="run-abc",
+        key="user_thumbs",
+        score=1,
+        comment="Helpful",
+        settings=_test_settings(LANGSMITH_API_KEY="test-langsmith-key"),
+    )
+
+    assert result is True
+    assert captured["run_id"] == "run-abc"
+    assert captured["session_id"] == "project-uuid-123"
+    assert captured["key"] == "user_thumbs"
+    assert captured["score"] == 1
+
+
+def test_langsmith_feedback_returns_false_when_write_fails(monkeypatch) -> None:
+    from src.rag import logging_utils
+
+    class BrokenClient:
+        def create_feedback(self, **kwargs: object) -> None:
+            raise RuntimeError("write failed")
+
+    monkeypatch.setattr(logging_utils, "get_langsmith_client", lambda settings=None: BrokenClient())
+    monkeypatch.setattr(logging_utils, "get_langsmith_project_id", lambda settings=None: "project-uuid-123")
+
+    assert logging_utils.create_langsmith_run_feedback(
+        run_id="run-abc",
+        key="user_thumbs",
+        score=0,
+        settings=_test_settings(LANGSMITH_API_KEY="test-langsmith-key"),
+    ) is False
