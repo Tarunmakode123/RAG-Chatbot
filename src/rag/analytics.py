@@ -2046,7 +2046,7 @@ async def fetch_analytics_snapshot(
             "error": r["error"],
             "thumbs_score": r["thumbs_score"],
         }
-        for r in records[:25]
+        for r in records[:100]
     ]
 
     retrieval_records_for_payload = [
