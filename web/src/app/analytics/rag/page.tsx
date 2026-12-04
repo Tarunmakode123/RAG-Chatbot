@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -70,8 +70,11 @@ export default function RagPipelineAnalyticsPage() {
   const { data, langsmithUrl, hours } = useAnalytics();
   const summary = data?.live_summary;
   const gov = data?.governance;
+  const [retrievalFilter, setRetrievalFilter] = useState("all");
+  const [retrievalSearch, setRetrievalSearch] = useState("");
+  const [retrievalPage, setRetrievalPage] = useState(0);
   const runs = data?.recent_runs ?? [];
-  const retrievalRuns = runs.filter(
+  const retrievalRuns = (data?.retrieval_runs ?? runs).filter(
     (run) =>
       run.raw_chunks !== undefined ||
       run.kept_chunks !== undefined ||
@@ -82,7 +85,31 @@ export default function RagPipelineAnalyticsPage() {
     (run) => run.best_score !== null && run.best_score !== undefined
   );
   const scoreBuckets = summary?.retrieval_score_distribution ?? [];
+  const chunkScoreBuckets = summary?.chunk_score_distribution ?? [];
   const maxScoreBucket = Math.max(1, ...scoreBuckets.map((bucket) => bucket.count));
+  const maxChunkScoreBucket = Math.max(1, ...chunkScoreBuckets.map((bucket) => bucket.count));
+  const filteredRetrievalRuns = useMemo(() => {
+    const query = retrievalSearch.trim().toLowerCase();
+    return retrievalRuns.filter((run) => {
+      const matchesSearch = !query ||
+        (run.request_id ?? run.run_id).toLowerCase().includes(query) ||
+        run.run_id.toLowerCase().includes(query);
+      const isLowScore = run.not_found_hit || run.error ||
+        (run.best_score != null && run.best_score < (gov?.similarity_threshold ?? 0.62));
+      const matchesFilter = retrievalFilter === "all" ||
+        (retrievalFilter === "issues" && isLowScore) ||
+        (retrievalFilter === "not_found" && run.not_found_hit) ||
+        (retrievalFilter === "pruned" && run.context_pruned) ||
+        (retrievalFilter === "success" && !isLowScore);
+      return matchesSearch && matchesFilter;
+    });
+  }, [retrievalRuns, retrievalSearch, retrievalFilter, gov?.similarity_threshold]);
+  const retrievalPageSize = 10;
+  const retrievalPageCount = Math.max(1, Math.ceil(filteredRetrievalRuns.length / retrievalPageSize));
+  const visibleRetrievalRuns = filteredRetrievalRuns.slice(
+    retrievalPage * retrievalPageSize,
+    (retrievalPage + 1) * retrievalPageSize
+  );
   const totalRaw = retrievalRuns.reduce((sum, run) => sum + (run.raw_chunks ?? 0), 0);
   const totalKept = retrievalRuns.reduce((sum, run) => sum + (run.kept_chunks ?? 0), 0);
   const retrievalLatency = summary?.avg_vector_search_latency_ms;
@@ -209,6 +236,30 @@ export default function RagPipelineAnalyticsPage() {
 
         <section className={cardClass}>
           <div className="mb-4">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Individual retrieved chunk scores</h3>
+            <p className={muted}>Distribution across all returned Pinecone candidates, not just the best match · {summary?.chunk_score_sample_count ?? 0} score samples</p>
+          </div>
+          {chunkScoreBuckets.length ? (
+            <div className="space-y-3">
+              {chunkScoreBuckets.map((bucket) => (
+                <div key={bucket.label}>
+                  <div className="mb-1 flex justify-between text-[11px]">
+                    <span className="text-slate-600 dark:text-slate-300">{bucket.label}</span>
+                    <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">{bucket.count}</span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                    <div className="h-full rounded-full bg-indigo-500" style={{ width: `${(bucket.count / maxChunkScoreBucket) * 100}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="py-8 text-center text-xs text-slate-500">Individual chunk scores are not available yet. New traces will populate this chart.</p>
+          )}
+        </section>
+
+        <section className={cardClass}>
+          <div className="mb-4">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">Chunk retrieval funnel</h3>
             <p className={muted}>Actual retrieved and retained chunk totals from the recent trace sample</p>
           </div>
@@ -298,10 +349,29 @@ export default function RagPipelineAnalyticsPage() {
       <section className={cardClass}>
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Recent retrieval exceptions &amp; low-score requests</h3>
-            <p className={muted}>Recent trace sample only · open a trace for full retrieval spans</p>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">Retrieval history &amp; issue explorer</h3>
+            <p className={muted}>Latest 100 retrieval-related traces · filter and search by request ID</p>
           </div>
-          <span className="text-[11px] text-slate-400">{retrievalRuns.length} retrieval-related traces</span>
+          <span className="text-[11px] text-slate-400">{filteredRetrievalRuns.length} matching · {retrievalRuns.length} loaded</span>
+        </div>
+        <div className="mb-3 flex flex-wrap gap-2">
+          <input
+            value={retrievalSearch}
+            onChange={(event) => { setRetrievalSearch(event.target.value); setRetrievalPage(0); }}
+            placeholder="Search request or run ID"
+            className="min-w-[220px] flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-teal-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          />
+          <select
+            value={retrievalFilter}
+            onChange={(event) => { setRetrievalFilter(event.target.value); setRetrievalPage(0); }}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          >
+            <option value="all">All retrievals</option>
+            <option value="issues">Issues / low score</option>
+            <option value="not_found">No context</option>
+            <option value="pruned">Context pruned</option>
+            <option value="success">Successful retrievals</option>
+          </select>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[650px] text-left text-xs">
@@ -316,37 +386,42 @@ export default function RagPipelineAnalyticsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {retrievalRuns.filter((run) => run.not_found_hit || run.error || run.best_score != null && run.best_score < (gov?.similarity_threshold ?? 0.62)).length ? (
-                retrievalRuns
-                  .filter((run) => run.not_found_hit || run.error || run.best_score != null && run.best_score < (gov?.similarity_threshold ?? 0.62))
-                  .map((run) => (
-                    <tr key={run.run_id}>
-                      <td className="max-w-[220px] truncate py-2.5 pr-3 font-mono text-slate-600 dark:text-slate-300">{run.request_id ?? run.run_id}</td>
-                      <td className="py-2.5 pr-3 font-mono">{run.best_score == null ? "Unavailable" : run.best_score.toFixed(3)}</td>
-                      <td className="py-2.5 pr-3 font-mono">{run.raw_chunks ?? "—"}</td>
-                      <td className="py-2.5 pr-3 font-mono">{run.kept_chunks ?? "—"}</td>
-                      <td className="py-2.5 pr-3">
-                        <span className="rounded-md bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                          {run.not_found_hit ? "No context" : run.error ? "Error" : "Below threshold"}
-                        </span>
-                      </td>
-                      <td className="py-2.5">
-                        {run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline dark:text-teal-400">Open <ArrowUpRight className="inline h-3 w-3" /></a> : "—"}
-                      </td>
-                    </tr>
-                  ))
+              {visibleRetrievalRuns.length ? (
+                visibleRetrievalRuns.map((run) => (
+                  <tr key={run.run_id}>
+                    <td className="max-w-[220px] truncate py-2.5 pr-3 font-mono text-slate-600 dark:text-slate-300">{run.request_id ?? run.run_id}</td>
+                    <td className="py-2.5 pr-3 font-mono">{run.best_score == null ? "Unavailable" : run.best_score.toFixed(3)}</td>
+                    <td className="py-2.5 pr-3 font-mono">{run.raw_chunks ?? "—"}</td>
+                    <td className="py-2.5 pr-3 font-mono">{run.kept_chunks ?? "—"}</td>
+                    <td className="py-2.5 pr-3">
+                      <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {run.not_found_hit ? "No context" : run.error ? "Error" : run.context_pruned ? "Pruned" : run.best_score != null && run.best_score < (gov?.similarity_threshold ?? 0.62) ? "Below threshold" : "Retrieved"}
+                      </span>
+                    </td>
+                    <td className="py-2.5">
+                      {run.run_url ? <a href={run.run_url} target="_blank" rel="noopener noreferrer" className="font-semibold text-teal-700 hover:underline dark:text-teal-400">Open <ArrowUpRight className="inline h-3 w-3" /></a> : "—"}
+                    </td>
+                  </tr>
+                ))
               ) : (
-                <tr><td colSpan={6} className="py-8 text-center text-slate-500">No low-score or failed retrieval traces in the recent sample.</td></tr>
+                <tr><td colSpan={6} className="py-8 text-center text-slate-500">No retrieval records match these filters.</td></tr>
               )}
             </tbody>
           </table>
+        </div>
+        <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+          <span>Page {retrievalPage + 1} of {retrievalPageCount}</span>
+          <div className="flex gap-2">
+            <button type="button" disabled={retrievalPage === 0} onClick={() => setRetrievalPage((page) => Math.max(0, page - 1))} className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:opacity-40 dark:border-slate-700">Previous</button>
+            <button type="button" disabled={retrievalPage + 1 >= retrievalPageCount} onClick={() => setRetrievalPage((page) => Math.min(retrievalPageCount - 1, page + 1))} className="rounded-lg border border-slate-200 px-3 py-1.5 disabled:opacity-40 dark:border-slate-700">Next</button>
+          </div>
         </div>
       </section>
 
       <section className={cardClass}>
         <div className="mb-3">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white">Active retrieval configuration</h3>
-          <p className={muted}>Runtime settings reported by the backend</p>
+          <p className={muted}>Runtime settings reported by the backend · Pinecone configured: {gov?.pinecone_index_configured === undefined ? "Unknown" : gov.pinecone_index_configured ? "Yes" : "No"}</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {[
@@ -355,6 +430,12 @@ export default function RagPipelineAnalyticsPage() {
             { label: "Top-K", value: gov?.top_k },
             { label: "Context chunk cap", value: gov?.max_context_chunks },
             { label: "Similarity threshold", value: gov?.similarity_threshold },
+            { label: "Pinecone namespace", value: gov?.pinecone_namespace },
+            { label: "Pinecone index host", value: gov?.pinecone_index_host },
+            { label: "Semantic cache", value: gov?.semantic_cache_enabled === undefined ? undefined : gov.semantic_cache_enabled ? "Enabled" : "Disabled" },
+            { label: "Semantic cache threshold", value: gov?.semantic_cache_threshold },
+            { label: "Context score gap", value: gov?.context_score_gap },
+            { label: "Maximum context characters", value: gov?.max_context_chars },
           ].map((item) => (
             <div key={item.label} className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/50">
               <p className={muted}>{item.label}</p>
