@@ -76,11 +76,15 @@ def _user_quota_key(request: Request | None) -> str:
     return user_id[:64] if user_id else str(getattr(request.state, 'brightwave_user_id', _client_ip(request)))[:64]
 
 
-def _set_user_cookie(response: Response, request: Request) -> None:
-    if not request.cookies.get("brightwave_user"):
-        response.set_cookie("brightwave_user", uuid.uuid4().hex, max_age=31536000,
-                            httponly=True, secure=request.url.scheme == "https",
-                            samesite="lax", path="/")
+def _load_user_controls(settings: Settings, user_hash: str) -> dict[str, object]:
+    """Do not break public chat if optional admin storage is unavailable."""
+    if not settings.supabase_url or not settings.supabase_service_role_key:
+        return {}
+    try:
+        return get_user_controls(settings, user_hash)
+    except Exception as exc:  # noqa: BLE001
+        log_event("admin_user_controls_unavailable", error_type=type(exc).__name__)
+        return {}
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -196,7 +200,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         raw_user = _user_quota_key(request)
         cfg: Settings = application.state.settings
         user_hash = mgr.hash_user_id(raw_user)
-        controls = get_user_controls(cfg, user_hash) if cfg.supabase_url and cfg.supabase_service_role_key else {}
+        controls = _load_user_controls(cfg, user_hash)
         limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
         result = mgr.check_available(raw_user, limit_tokens=limit)
         if controls.get("is_blocked"):
@@ -258,6 +262,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     api_usage_records=records,
                     token_usage=partial_tele.get("token_usage"),
                     request_id=partial_tele.get("request_id"),
+                    limit_tokens=user_limit,
                 )
             raise
 
