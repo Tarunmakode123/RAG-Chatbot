@@ -132,12 +132,18 @@ def main(argv: list[str] | None = None) -> int:
                     "safe_refusal": "online_safe_refusal",
                 }.get(name)
                 if feedback_key:
-                    try:
-                        create_langsmith_run_feedback(run_id=res.run_id, key=feedback_key, score=score, comment=reason[:500] if reason else None, settings=settings)
+                    published = create_langsmith_run_feedback(
+                        run_id=res.run_id,
+                        key=feedback_key,
+                        score=score,
+                        comment=reason[:500] if reason else None,
+                        settings=settings,
+                    )
+                    if published:
                         feedback_published += 1
-                    except Exception as exc:  # noqa: BLE001
+                    else:
                         feedback_errors += 1
-                        print(f"Warning: could not publish {feedback_key}: {type(exc).__name__}", file=sys.stderr)
+                        print(f"Warning: could not publish {feedback_key}", file=sys.stderr)
             if not passed:
                 failed_cases.append(
                     {
