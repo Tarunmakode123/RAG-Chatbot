@@ -73,7 +73,7 @@ def _user_quota_key(request: Request | None) -> str:
     if request is None:
         return "anonymous"
     user_id = request.cookies.get("brightwave_user")
-    return user_id[:64] if user_id else _client_ip(request)
+    return user_id[:64] if user_id else str(getattr(request.state, 'brightwave_user_id', _client_ip(request)))[:64]
 
 
 def _set_user_cookie(response: Response, request: Request) -> None:
@@ -144,7 +144,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     content={"detail": "Too many requests. Please wait a moment and try again."},
                 )
 
-        return await call_next(request)
+        if not request.cookies.get("brightwave_user"):
+            request.state.brightwave_user_id = uuid.uuid4().hex
+        response = await call_next(request)
+        if not request.cookies.get("brightwave_user"):
+            response.set_cookie("brightwave_user", request.state.brightwave_user_id, max_age=31536000,
+                                httponly=True, secure=request.url.scheme == "https",
+                                samesite="lax", path="/")
+        return response
 
     @application.exception_handler(Exception)
     async def calm_exception_handler(request: Request, exc: Exception) -> JSONResponse:
