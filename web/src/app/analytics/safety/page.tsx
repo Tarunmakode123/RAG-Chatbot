@@ -120,13 +120,13 @@ export default function SafetyAnalyticsPage() {
           (filter === "pii" && flags.some((flag) => /pii/i.test(flag))) ||
           (filter === "injection" && flags.some((flag) => /injection|prompt_leak/i.test(flag))) ||
           (filter === "quality" && flags.some((flag) => /citation|grounded/i.test(flag))) ||
-          (filter === "feedback" && run.thumbs_score !== null);
+          (filter === "feedback" && run.thumbs_score != null);
         const matchesSearch =
           !q ||
           run.run_id.toLowerCase().includes(q) ||
           (run.request_id ?? "").toLowerCase().includes(q) ||
           flags.some((flag) => flag.toLowerCase().includes(q));
-        return matchesFilter && matchesSearch && (filter === "all" ? hasSafetySignal || run.thumbs_score !== null : true);
+        return matchesFilter && matchesSearch && (filter === "all" ? hasSafetySignal || run.thumbs_score != null : true);
       })
       .slice(0, 25);
   }, [recentRuns, filter, search]);
@@ -136,8 +136,9 @@ export default function SafetyAnalyticsPage() {
   const qualitySignals = countFlag(/citation|grounded/i);
   const injectionSignals = countFlag(/injection|prompt_leak/i);
   const piiSignals = countFlag(/pii/i);
-  const negativeFeedback = recentRuns.filter((run) => run.thumbs_score !== null && run.thumbs_score <= 0).length;
-  const feedbackCount = recentRuns.filter((run) => run.thumbs_score !== null).length;
+  const blockedReasonSignals = recentRuns.filter((run) => Boolean(run.blocked_reason)).length;
+  const negativeFeedback = recentRuns.filter((run) => run.thumbs_score != null && run.thumbs_score <= 0).length;
+  const feedbackCount = recentRuns.filter((run) => run.thumbs_score != null).length;
 
   return (
     <div className="space-y-6">
@@ -168,6 +169,7 @@ export default function SafetyAnalyticsPage() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Metric label="Faithfulness" metric={summary?.avg_faithfulness == null ? "—" : summary.avg_faithfulness.toFixed(3)} detail="Are answer claims supported by retrieved context?" />
           <Metric label="Answer relevancy" metric={summary?.avg_answer_relevancy == null ? "—" : summary.avg_answer_relevancy.toFixed(3)} detail="Does the answer address the user's question?" />
+          <Metric label="Citation quality" metric={summary?.avg_citation_quality == null ? "—" : summary.avg_citation_quality.toFixed(3)} detail="Evaluator score for citation support and correctness" />
           <Metric label="Positive feedback" metric={fmtPct(summary?.thumbs_up_rate)} detail={`${summary?.thumbs_count ?? 0} feedback ratings in selected window`} />
           <Metric label="Guardrail block rate" metric={summary?.guardrail_block_rate == null ? "—" : fmtPct(summary.guardrail_block_rate)} detail={`${summary?.guardrail_block_count ?? 0} blocked requests · selected window`} />
         </div>
@@ -176,8 +178,10 @@ export default function SafetyAnalyticsPage() {
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Blocked requests" metric={summary?.guardrail_block_count == null ? "—" : summary.guardrail_block_count.toLocaleString()} detail="Input policy and safety refusals" />
         <Metric label="Quota blocks" metric={summary?.quota_blocked_count == null ? "—" : summary.quota_blocked_count.toLocaleString()} detail="Requests stopped by token quota" />
+        <Metric label="Injection signals" metric={recentRuns.length ? injectionSignals.toString() : "—"} detail="Recorded in the recent trace sample" />
+        <Metric label="PII protection events" metric={recentRuns.length ? piiSignals.toString() : "—"} detail="Input redactions and output scrubs in sample" />
         <Metric label="Negative feedback" metric={feedbackCount ? negativeFeedback.toString() : "—"} detail={feedbackCount ? `From ${feedbackCount} rated recent traces` : "No rated recent traces"} />
-        <Metric label="Safety / quality flags" metric={recentFlags.length ? (injectionSignals + piiSignals + qualitySignals).toString() : "—"} detail="Signals in the recent trace sample, not full-window totals" />
+        <Metric label="Safety / quality flags" metric={recentRuns.length ? (injectionSignals + piiSignals + qualitySignals + blockedReasonSignals).toString() : "—"} detail="Signals in the recent trace sample, not full-window totals" />
       </section>
 
       <section className={card}>
