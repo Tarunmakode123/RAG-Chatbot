@@ -19,7 +19,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from eval.metrics import build_gemini_judge, create_rag_metrics, measure_with_retry  # noqa: E402
 from src.rag.config import get_settings  # noqa: E402
-from src.rag.logging_utils import create_langsmith_run_feedback, get_langsmith_client, get_langsmith_project_id  # noqa: E402
+from src.rag.logging_utils import (  # noqa: E402
+    create_langsmith_run_feedback,
+    get_langsmith_client,
+    get_langsmith_project_id,
+)
 
 
 def compute_trace_summary(runs: list[Any]) -> dict[str, Any]:
