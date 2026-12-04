@@ -9,6 +9,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response, status
+from src.rag.admin_auth import COOKIE_NAME, SESSION_SECONDS, authenticate_admin, create_admin_session, verify_admin_session
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -291,8 +292,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/api/metrics")
-    async def metrics(hours: int = 168, refresh: bool = False) -> dict[str, object]:
+    async def metrics(request: Request, hours: int = 168, refresh: bool = False) -> dict[str, object]:
         """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
+        auth = require_admin(request)
+        if isinstance(auth, JSONResponse):
+            return auth
         cfg: Settings = application.state.settings
         bounded_hours = max(1, min(hours, 720))
         return await fetch_analytics_snapshot(
@@ -300,6 +304,99 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             hours=bounded_hours,
             bypass_cache=refresh,
         )
+
+
+    def require_admin(request: Request) -> dict[str, object] | JSONResponse:
+        cfg: Settings = application.state.settings
+        if not cfg.admin_email or not cfg.admin_password or len(cfg.admin_session_secret) < 32:
+            return JSONResponse(status_code=503, content={"detail": "Admin authentication is not configured."})
+        session = verify_admin_session(request.cookies.get(COOKIE_NAME), cfg)
+        if not session:
+            return JSONResponse(status_code=401, content={"detail": "Admin authentication required."})
+        return session
+
+    @application.post("/api/admin/login")
+    async def admin_login(request: Request) -> Response:
+        cfg: Settings = application.state.settings
+        body = await request.json()
+        email = str(body.get("email", ""))[:254]
+        password = str(body.get("password", ""))[:1024]
+        if not authenticate_admin(email, password, cfg):
+            log_event("admin_login_failed")
+            return JSONResponse(status_code=401, content={"detail": "Invalid admin credentials."})
+        token = create_admin_session(email, cfg)
+        response = JSONResponse(content={"authenticated": True, "email": cfg.admin_email})
+        response.set_cookie(COOKIE_NAME, token, max_age=SESSION_SECONDS, httponly=True, secure=cfg.app_env == "prod", samesite="strict", path="/")
+        log_event("admin_login_succeeded")
+        return response
+
+    @application.get("/api/admin/session")
+    def admin_session(request: Request) -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        return JSONResponse(content={"authenticated": True, "email": session.get("sub")})
+
+    @application.post("/api/admin/logout")
+    def admin_logout() -> Response:
+        response = JSONResponse(content={"authenticated": False})
+        response.delete_cookie(COOKIE_NAME, path="/")
+        return response
+
+    @application.get("/api/admin/users")
+    async def admin_users(request: Request, hours: int = 720, search: str = "") -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        cfg: Settings = application.state.settings
+        bounded_hours = max(1, min(hours, 720))
+        snapshot = await fetch_analytics_snapshot(settings=cfg, hours=bounded_hours, bypass_cache=True)
+        rows = snapshot.get("user_breakdown", [])
+        needle = search.strip().lower()[:80]
+        if needle:
+            rows = [row for row in rows if needle in str(row.get("user_hash", "")).lower()]
+        return JSONResponse(content={"users": rows, "hours": bounded_hours, "synced_at": snapshot.get("synced_at")})
+
+    @application.get("/api/admin/audit")
+    def admin_audit(request: Request) -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        cfg: Settings = application.state.settings
+        url, key = cfg.supabase_url.strip().rstrip("/"), cfg.supabase_service_role_key.strip()
+        if not url or not key:
+            return JSONResponse(status_code=503, content={"detail": "Supabase admin tables are not configured."})
+        import httpx
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                result = client.get(f"{url}/rest/v1/admin_audit_logs", params={"select":"id,admin_email,action,target_hash,details,created_at","order":"created_at.desc","limit":"100"}, headers={"apikey":key,"Authorization":f"Bearer {key}"})
+                result.raise_for_status()
+                return JSONResponse(content={"events": result.json()})
+        except Exception:
+            return JSONResponse(status_code=503, content={"detail":"Audit log storage is unavailable."})
+
+    @application.post("/api/admin/audit")
+    async def write_admin_audit(request: Request) -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        cfg: Settings = application.state.settings
+        url, key = cfg.supabase_url.strip().rstrip("/"), cfg.supabase_service_role_key.strip()
+        if not url or not key:
+            return JSONResponse(status_code=503, content={"detail":"Supabase admin tables are not configured."})
+        body = await request.json()
+        action = str(body.get("action", ""))[:64]
+        target = str(body.get("target_hash", ""))[:64]
+        if action not in {"quota_change","user_block","user_unblock","quota_reset","global_settings_change"}:
+            return JSONResponse(status_code=400, content={"detail":"Unsupported audit action."})
+        import httpx
+        try:
+            with httpx.Client(timeout=8.0) as client:
+                result = client.post(f"{url}/rest/v1/admin_audit_logs", headers={"apikey":key,"Authorization":f"Bearer {key}","Content-Type":"application/json","Prefer":"return=minimal"}, json={"admin_email":session.get("sub"),"action":action,"target_hash":target or None,"details":body.get("details",{})})
+                result.raise_for_status()
+            return JSONResponse(content={"recorded":True})
+        except Exception:
+            return JSONResponse(status_code=503, content={"detail":"Could not persist audit event."})
 
     return application
 
