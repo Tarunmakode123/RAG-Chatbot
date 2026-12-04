@@ -81,6 +81,40 @@ def test_estimate_cost_and_summarize_runs() -> None:
     assert summary["cache_hit_rate"] == 0.5
     assert summary["thumbs_up_rate"] == 1.0
     assert summary["avg_faithfulness"] == 0.95
+    retrieval_summary = summarize_normalized_runs([
+        {
+            "run_id": "retrieval-1",
+            "request_id": "retrieval-1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "latency_ms": 10.0,
+            "prompt_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "embedding_calls": 0,
+            "embedding_tokens": 0,
+            "llm_calls": 0,
+            "error": False,
+            "blocked": False,
+            "quota_blocked": False,
+            "cache_status": "miss",
+            "flags": [],
+            "tags": [],
+            "thumbs_score": None,
+            "faithfulness_score": None,
+            "relevancy_score": None,
+            "best_score": 0.91,
+            "avg_chunk_score": 0.82,
+            "raw_chunks": 3,
+            "kept_chunks": 2,
+            "raw_chunk_scores": [0.91, 0.82, 0.73],
+            "kept_chunk_scores": [0.91, 0.82],
+        }
+    ])
+    assert retrieval_summary["retrieval_score_distribution"][0]["count"] == 1
+    assert retrieval_summary["chunk_score_distribution"][0]["count"] == 1
+    assert retrieval_summary["chunk_score_distribution"][1]["count"] == 1
+    assert retrieval_summary["chunk_score_sample_count"] == 3
 
 
 def test_scenario_1_and_2_normal_gemini_and_rag_reconciliation() -> None:
