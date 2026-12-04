@@ -125,6 +125,8 @@ export interface SummaryMetrics {
   avg_best_score?: number | null;
   avg_similarity_score?: number | null;
   retrieval_score_distribution?: Array<{ label: string; count: number }>;
+  chunk_score_distribution?: Array<{ label: string; count: number }>;
+  chunk_score_sample_count?: number;
   retrieval_query_count?: number;
   retrieval_not_found_count?: number;
   avg_raw_chunks?: number;
@@ -166,6 +168,37 @@ export interface GovernanceConfig {
   embed_model: string;
   llm_model: string;
   fast_model?: string;
+  pinecone_namespace?: string;
+  pinecone_index_host?: string | null;
+  pinecone_index_configured?: boolean;
+  semantic_cache_enabled?: boolean;
+  semantic_cache_threshold?: number;
+  context_score_gap?: number;
+  max_context_chars?: number;
+}
+
+export interface RetrievalRun {
+  run_id: string;
+  request_id?: string;
+  run_url?: string;
+  timestamp: string;
+  latency_ms: number;
+  best_score?: number | null;
+  avg_chunk_score?: number | null;
+  raw_chunks?: number;
+  kept_chunks?: number;
+  raw_chunk_scores?: number[];
+  kept_chunk_scores?: number[];
+  context_pruned?: boolean;
+  not_found_hit?: boolean;
+  blocked_reason?: string | null;
+  error?: boolean;
+  error_type?: string | null;
+  stage_timings_ms?: Record<string, number>;
+  embedding_latency_ms?: number | null;
+  vector_search_latency_ms?: number | null;
+  generation_duration_ms?: number | null;
+  cache_status?: string;
 }
 
 export interface RecentRun {
@@ -178,6 +211,8 @@ export interface RecentRun {
   latency_ms: number;
   best_score?: number | null;
   avg_chunk_score?: number | null;
+  raw_chunk_scores?: number[];
+  kept_chunk_scores?: number[];
   raw_chunks?: number;
   kept_chunks?: number;
   context_pruned?: boolean;
@@ -298,6 +333,7 @@ export interface AnalyticsPayload {
   budget?: BudgetStatus;
   experiments: Record<string, SummaryMetrics>;
   recent_runs: RecentRun[];
+  retrieval_runs?: RetrievalRun[];
   benchmarks: {
     baseline: BenchmarkRecord | null;
     advanced: BenchmarkRecord | null;
