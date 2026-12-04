@@ -18,7 +18,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.rag.admin_auth import COOKIE_NAME, SESSION_SECONDS, authenticate_admin, create_admin_session, verify_admin_session  # noqa: E402
-from src.rag.admin_store import append_audit, get_user_controls, list_user_controls, save_user_control  # noqa: E402
+from src.rag.admin_store import append_audit, get_user_controls, list_audit, list_user_controls, save_user_control  # noqa: E402
 from src.rag.analytics import fetch_analytics_snapshot  # noqa: E402
 from src.rag.config import Settings, get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
@@ -218,7 +218,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         mgr: TokenQuotaManager = application.state.quota_manager
         user_key = _user_quota_key(request)
         user_hash = mgr.hash_user_id(user_key)
-        controls = get_user_controls(cfg, user_hash) if cfg.supabase_url and cfg.supabase_service_role_key else {}
+        controls = _load_user_controls(cfg, user_hash)
         if controls.get("is_blocked"):
             return JSONResponse(status_code=403, content={"detail": "This user session has been blocked by an administrator."})
         user_limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
