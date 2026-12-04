@@ -206,20 +206,20 @@ export function PortalLanding() {
       {/* Main Content */}
       <main className="portal-grid-bg flex-1">
         {/* Hero Split */}
-        <section className="mx-auto max-w-6xl px-3 pb-10 pt-8 sm:px-6 sm:pb-12 sm:pt-16">
-          <div className="grid items-center gap-10 lg:grid-cols-12">
+        <section className="mx-auto w-full max-w-6xl min-w-0 px-4 pb-8 pt-7 sm:px-6 sm:pb-12 sm:pt-14 lg:pt-16">
+          <div className="grid min-w-0 grid-cols-1 items-start gap-7 sm:gap-9 lg:grid-cols-12 lg:items-center lg:gap-10">
             {/* Left Hero */}
-            <div className="lg:col-span-7">
-              <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300">
+            <div className="min-w-0 lg:col-span-7">
+              <div className="mb-4 inline-flex max-w-full items-start gap-2 rounded-2xl border border-teal-200 bg-teal-50 px-3 py-2 text-[11px] font-semibold leading-snug text-teal-800 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300 sm:items-center sm:rounded-full sm:py-1 sm:text-xs">
                 <BookOpenCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Grounded exclusively in 2 internal policy handbooks</span>
+                <span className="min-w-0 whitespace-normal">Grounded exclusively in 2 internal policy handbooks</span>
               </div>
 
-              <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-5xl sm:leading-[1.1]">
+              <h1 className="max-w-3xl break-words text-[2rem] font-bold leading-[1.12] tracking-tight text-slate-900 dark:text-white sm:text-5xl sm:leading-[1.1]">
                 Answers from Brightwave policy handbooks, cited down to the page.
               </h1>
 
-              <p className="mt-4 max-w-2xl text-base leading-relaxed text-slate-600 dark:text-slate-300 sm:text-lg">
+              <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600 dark:text-slate-300 sm:mt-4 sm:text-lg sm:leading-relaxed">
                 Search HR benefits, leave policies, authentication standards, and incident SLAs.
                 Every response is strictly verified against official handbook excerpts—or clearly
                 declined if out of scope.
@@ -228,9 +228,9 @@ export function PortalLanding() {
               {/* Interactive Hero Search Bar */}
               <form
                 onSubmit={handleHeroSubmit}
-                className="mt-7 flex flex-col gap-2 rounded-2xl border border-slate-200/90 bg-white p-2 shadow-lg shadow-slate-900/5 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-600/20 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
+                className="mt-5 flex min-w-0 flex-col gap-2 rounded-2xl border border-slate-200/90 bg-white p-2 shadow-lg shadow-slate-900/5 focus-within:border-teal-600 focus-within:ring-2 focus-within:ring-teal-600/20 dark:border-slate-800 dark:bg-slate-900 sm:mt-7 sm:flex-row sm:items-center"
               >
-                <div className="flex flex-1 items-center gap-2.5 px-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5">
                   <Search className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
                   <input
                     ref={heroInputRef}
@@ -239,7 +239,7 @@ export function PortalLanding() {
                     onChange={(e) => setHeroQuery(e.target.value)}
                     placeholder="Ask anything (e.g., notice period, MFA, hotel cap)..."
                     aria-label="Search Brightwave policies"
-                    className="w-full bg-transparent py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                    className="w-full min-w-0 bg-transparent py-2 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 sm:text-sm"
                   />
                   <kbd className="hidden rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 dark:border-slate-700 dark:bg-slate-800 sm:inline-block">
                     Ctrl+K
@@ -247,7 +247,7 @@ export function PortalLanding() {
                 </div>
                 <button
                   type="submit"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+                  className="inline-flex w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-teal-700 px-5 py-3 text-sm font-semibold text-white transition hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400 sm:w-auto sm:py-2.5"
                 >
                   <span>Ask Assistant</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -255,7 +255,7 @@ export function PortalLanding() {
               </form>
 
               {/* Quick Topic Pills */}
-              <div className="mt-4 flex flex-wrap items-center gap-2">
+              <div className="mt-4 flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Popular:
                 </span>
@@ -273,8 +273,8 @@ export function PortalLanding() {
             </div>
 
             {/* Right Hero Status & Citation Preview Card */}
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/95">
+            <div className="min-w-0 lg:col-span-5">
+              <div className="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xl shadow-slate-900/5 dark:border-slate-800 dark:bg-slate-900/95 sm:p-5">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3.5 dark:border-slate-800">
                   <div className="flex items-center gap-2">
                     <span className="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
