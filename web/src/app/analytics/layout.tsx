@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -30,32 +30,6 @@ const NAV_ITEMS = [
   { href: "/analytics/users", label: "Admin & Users", icon: Users },
 ];
 
-function AdminGate({ children }: { children: React.ReactNode }) {
-  const [checking, setChecking] = useState(true);
-  const [authenticated, setAuthenticated] = useState(false);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    fetch("/api/admin/session", { cache: "no-store" })
-      .then((res) => { if (active) setAuthenticated(res.ok); })
-      .catch(() => { if (active) setAuthenticated(false); })
-      .finally(() => { if (active) setChecking(false); });
-    return () => { active = false; };
-  }, []);
-  async function login(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError("");
-    try {
-      const res = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
-      if (!res.ok) { const body = await res.json(); throw new Error(body.detail || "Login failed."); }
-      setAuthenticated(true); setPassword("");
-    } catch (err) { setError(err instanceof Error ? err.message : "Unable to sign in."); }
-  }
-  if (checking) return <div className="grid min-h-screen place-items-center bg-slate-950 text-slate-300">Checking admin session…</div>;
-  if (!authenticated) return <main className="grid min-h-screen place-items-center bg-slate-950 px-4 text-slate-100"><form onSubmit={login} className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-7 shadow-2xl"><div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-teal-400">Brightwave Console</p><h1 className="mt-2 text-2xl font-bold">Admin sign in</h1><p className="mt-1 text-sm text-slate-400">Sign in with the configured Super Admin account.</p></div><label className="block text-sm">Email<input required type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2" /></label><label className="block text-sm">Password<input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2" /></label>{error && <p role="alert" className="text-sm text-rose-400">{error}</p>}<button className="w-full rounded-lg bg-teal-500 px-4 py-2.5 font-semibold text-slate-950">Sign in</button></form></main>;
-  return <>{children}</>;
-}
 function AnalyticsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [darkMode, toggleTheme] = useTheme();
@@ -175,17 +149,6 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
 
             <button
               type="button"
-              onClick={async () => {
-                await fetch("/api/admin/logout", { method: "POST" });
-                window.location.reload();
-              }}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            >
-              Sign out
-            </button>
-
-            <button
-              type="button"
               onClick={toggleTheme}
               aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
               className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-700 transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -254,10 +217,8 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
 
 export default function AnalyticsLayout({ children }: { children: React.ReactNode }) {
   return (
-    <AdminGate>
-      <AnalyticsProvider>
-        <AnalyticsShell>{children}</AnalyticsShell>
-      </AnalyticsProvider>
-    </AdminGate>
+    <AnalyticsProvider>
+      <AnalyticsShell>{children}</AnalyticsShell>
+    </AnalyticsProvider>
   );
 }

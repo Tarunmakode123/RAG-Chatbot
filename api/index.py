@@ -5,7 +5,6 @@ from __future__ import annotations
 import sys
 import threading
 import time
-import uuid
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -17,19 +16,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.rag.admin_auth import (  # noqa: E402
-    COOKIE_NAME,
-    SESSION_SECONDS,
-    authenticate_admin,
-    create_admin_session,
-    verify_admin_session,
-)
-from src.rag.admin_store import (  # noqa: E402
-    append_audit,
-    get_user_controls,
-    list_user_controls,
-    save_user_control,
-)
 from src.rag.analytics import fetch_analytics_snapshot  # noqa: E402
 from src.rag.config import Settings, get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
@@ -80,29 +66,13 @@ def _client_ip(request: Request) -> str:
 
 
 def _user_quota_key(request: Request | None) -> str:
-    """Resolve identity from an opaque server-issued cookie, never a client identity header."""
+    """Resolve user quota key from X-User-Id header or client IP."""
     if request is None:
         return "anonymous"
-    cookies = getattr(request, "cookies", {}) or {}
-    user_id = cookies.get("brightwave_user")
+    user_id = request.headers.get("x-user-id", "").strip()
     if user_id:
-        return str(user_id)[:64]
-    state = getattr(request, "state", None)
-    state_user_id = getattr(state, "brightwave_user_id", None) if state is not None else None
-    if state_user_id:
-        return str(state_user_id)[:64]
-    return _client_ip(request)[:64]
-
-
-def _load_user_controls(settings: Settings, user_hash: str) -> dict[str, object]:
-    """Do not break public chat if optional admin storage is unavailable."""
-    if not settings.supabase_url or not settings.supabase_service_role_key:
-        return {}
-    try:
-        return get_user_controls(settings, user_hash)
-    except Exception as exc:  # noqa: BLE001
-        log_event("admin_user_controls_unavailable", error_type=type(exc).__name__)
-        return {}
+        return user_id[:128]
+    return _client_ip(request)
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -155,7 +125,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     content={"detail": "Request payload is too large."},
                 )
 
-        if request.url.path in {"/api/chat", "/api/feedback", "/api/admin/login"} and request.method == "POST":
+        if request.url.path in {"/api/chat", "/api/feedback"} and request.method == "POST":
             ip = _client_ip(request)
             allowed, retry_after = application.state.rate_limiter.allow(ip)
             if not allowed:
@@ -166,14 +136,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     content={"detail": "Too many requests. Please wait a moment and try again."},
                 )
 
-        if not request.cookies.get("brightwave_user"):
-            request.state.brightwave_user_id = uuid.uuid4().hex
-        response = await call_next(request)
-        if not request.cookies.get("brightwave_user"):
-            response.set_cookie("brightwave_user", request.state.brightwave_user_id, max_age=31536000,
-                                httponly=True, secure=request.url.scheme == "https",
-                                samesite="lax", path="/")
-        return response
+        return await call_next(request)
 
     @application.exception_handler(Exception)
     async def calm_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -212,18 +175,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         }
 
     @application.get("/api/quota")
-    def quota_status(request: Request, response: Response) -> dict[str, object]:
+    def quota_status(request: Request) -> dict[str, object]:
         """Return current user's remaining daily token quota."""
         mgr: TokenQuotaManager = application.state.quota_manager
-        raw_user = _user_quota_key(request)
-        cfg: Settings = application.state.settings
-        user_hash = mgr.hash_user_id(raw_user)
-        controls = _load_user_controls(cfg, user_hash)
-        limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
-        result = mgr.check_available(raw_user, limit_tokens=limit)
-        if controls.get("is_blocked"):
-            result.allowed = False
-        return result.to_dict()
+        return mgr.check_available(_user_quota_key(request)).to_dict()
 
     @application.post("/api/chat", response_model=ChatResponse)
     def chat(
@@ -235,12 +190,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         cfg: Settings = application.state.settings
         mgr: TokenQuotaManager = application.state.quota_manager
         user_key = _user_quota_key(request)
-        user_hash = mgr.hash_user_id(user_key)
-        controls = _load_user_controls(cfg, user_hash)
-        if controls.get("is_blocked"):
-            return JSONResponse(status_code=403, content={"detail": "This user session has been blocked by an administrator."})
-        user_limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
-        pre_quota = mgr.check_available(user_key, limit_tokens=user_limit)
+
+        pre_quota = mgr.check_available(user_key)
         if not pre_quota.allowed:
             log_event("token_quota_exceeded", user_hash=pre_quota.user_hash)
             return JSONResponse(
@@ -280,7 +231,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                     api_usage_records=records,
                     token_usage=partial_tele.get("token_usage"),
                     request_id=partial_tele.get("request_id"),
-                    limit_tokens=user_limit,
                 )
             raise
 
@@ -295,7 +245,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             api_usage_records=chat_response.metadata.get("api_usage_records"),
             token_usage=chat_response.metadata.get("token_usage"),
             request_id=chat_response.metadata.get("request_id"),
-            limit_tokens=user_limit,
         )
         chat_response.metadata["quota"] = post_quota.to_dict()
 
@@ -341,15 +290,9 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             score=payload.score,
         )
 
-    @application.get("/api/metrics", response_model=None)
-    async def metrics(request: Request = None, hours: int = 168, refresh: bool = False) -> dict[str, object] | JSONResponse:
+    @application.get("/api/metrics")
+    async def metrics(hours: int = 168, refresh: bool = False) -> dict[str, object]:
         """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
-        # HTTP requests always receive a Request from FastAPI and must authenticate.
-        # The None default preserves direct handler calls used by isolated unit tests.
-        if request is not None:
-            auth = require_admin(request)
-            if isinstance(auth, JSONResponse):
-                return auth
         cfg: Settings = application.state.settings
         bounded_hours = max(1, min(hours, 720))
         return await fetch_analytics_snapshot(
@@ -358,131 +301,6 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             bypass_cache=refresh,
         )
 
-
-    def require_admin(request: Request) -> dict[str, object] | JSONResponse:
-        cfg: Settings = application.state.settings
-        if not cfg.admin_email or not cfg.admin_password or len(cfg.admin_session_secret) < 32:
-            return JSONResponse(status_code=503, content={"detail": "Admin authentication is not configured."})
-        session = verify_admin_session(request.cookies.get(COOKIE_NAME), cfg)
-        if not session:
-            return JSONResponse(status_code=401, content={"detail": "Admin authentication required."})
-        return session
-
-    @application.post("/api/admin/login")
-    async def admin_login(request: Request) -> Response:
-        cfg: Settings = application.state.settings
-        body = await request.json()
-        email = str(body.get("email", ""))[:254]
-        password = str(body.get("password", ""))[:1024]
-        if not authenticate_admin(email, password, cfg):
-            log_event("admin_login_failed")
-            return JSONResponse(status_code=401, content={"detail": "Invalid admin credentials."})
-        token = create_admin_session(email, cfg)
-        response = JSONResponse(content={"authenticated": True, "email": cfg.admin_email})
-        response.set_cookie(COOKIE_NAME, token, max_age=SESSION_SECONDS, httponly=True, secure=cfg.app_env == "prod", samesite="strict", path="/")
-        log_event("admin_login_succeeded")
-        return response
-
-    @application.get("/api/admin/session")
-    def admin_session(request: Request) -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        return JSONResponse(content={"authenticated": True, "email": session.get("sub")})
-
-    @application.post("/api/admin/logout")
-    def admin_logout() -> Response:
-        response = JSONResponse(content={"authenticated": False})
-        response.delete_cookie(COOKIE_NAME, path="/")
-        return response
-
-    @application.get("/api/admin/users")
-    async def admin_users(request: Request, hours: int = 720, search: str = "") -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        cfg: Settings = application.state.settings
-        bounded_hours = max(1, min(hours, 720))
-        snapshot = await fetch_analytics_snapshot(settings=cfg, hours=bounded_hours, bypass_cache=True)
-        rows = snapshot.get("user_breakdown", [])
-        needle = search.strip().lower()[:80]
-        if needle:
-            rows = [row for row in rows if needle in str(row.get("user_hash", "")).lower()]
-        return JSONResponse(content={"users": rows, "hours": bounded_hours, "synced_at": snapshot.get("synced_at")})
-
-    @application.get("/api/admin/audit")
-    def admin_audit(request: Request) -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        cfg: Settings = application.state.settings
-        url, key = cfg.supabase_url.strip().rstrip("/"), cfg.supabase_service_role_key.strip()
-        if not url or not key:
-            return JSONResponse(status_code=503, content={"detail": "Supabase admin tables are not configured."})
-        import httpx
-        try:
-            with httpx.Client(timeout=8.0) as client:
-                result = client.get(f"{url}/rest/v1/admin_audit_logs", params={"select":"id,admin_email,action,target_hash,details,created_at","order":"created_at.desc","limit":"100"}, headers={"apikey":key,"Authorization":f"Bearer {key}"})
-                result.raise_for_status()
-                return JSONResponse(content={"events": result.json()})
-        except Exception:
-            return JSONResponse(status_code=503, content={"detail":"Audit log storage is unavailable."})
-
-    @application.post("/api/admin/audit")
-    async def write_admin_audit(request: Request) -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        cfg: Settings = application.state.settings
-        url, key = cfg.supabase_url.strip().rstrip("/"), cfg.supabase_service_role_key.strip()
-        if not url or not key:
-            return JSONResponse(status_code=503, content={"detail":"Supabase admin tables are not configured."})
-        body = await request.json()
-        action = str(body.get("action", ""))[:64]
-        target = str(body.get("target_hash", ""))[:64]
-        if action not in {"quota_change","user_block","user_unblock","quota_reset","global_settings_change"}:
-            return JSONResponse(status_code=400, content={"detail":"Unsupported audit action."})
-        import httpx
-        try:
-            with httpx.Client(timeout=8.0) as client:
-                result = client.post(f"{url}/rest/v1/admin_audit_logs", headers={"apikey":key,"Authorization":f"Bearer {key}","Content-Type":"application/json","Prefer":"return=minimal"}, json={"admin_email":session.get("sub"),"action":action,"target_hash":target or None,"details":body.get("details",{})})
-                result.raise_for_status()
-            return JSONResponse(content={"recorded":True})
-        except Exception:
-            return JSONResponse(status_code=503, content={"detail":"Could not persist audit event."})
-
-    @application.get("/api/admin/controls")
-    def admin_controls(request: Request) -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        try:
-            return JSONResponse(content={"controls": list_user_controls(application.state.settings)})
-        except Exception:
-            return JSONResponse(status_code=503, content={"detail": "User controls storage is unavailable."})
-
-    @application.put("/api/admin/users/{user_hash}")
-    async def update_admin_user(user_hash: str, request: Request) -> Response:
-        session = require_admin(request)
-        if isinstance(session, JSONResponse):
-            return session
-        if len(user_hash) != 16 or any(ch not in "0123456789abcdef" for ch in user_hash.lower()):
-            return JSONResponse(status_code=400, content={"detail": "Invalid anonymized user hash."})
-        body = await request.json()
-        blocked = bool(body.get("is_blocked", False))
-        quota = body.get("daily_token_quota")
-        if quota is not None and (not isinstance(quota, int) or quota < 100 or quota > 100000000):
-            return JSONResponse(status_code=400, content={"detail": "Quota must be between 100 and 100,000,000 tokens."})
-        cfg = application.state.settings
-        admin_email = str(session.get("sub", ""))
-        try:
-            save_user_control(cfg, user_hash=user_hash, is_blocked=blocked, daily_token_quota=quota, note=str(body.get("note", "")), admin_email=admin_email)
-            append_audit(cfg, admin_email=admin_email, action="user_block" if blocked else "user_unblock", target_hash=user_hash, details={"daily_token_quota": quota})
-            if quota is not None:
-                append_audit(cfg, admin_email=admin_email, action="quota_change", target_hash=user_hash, details={"daily_token_quota": quota})
-            return JSONResponse(content={"saved": True})
-        except Exception:
-            return JSONResponse(status_code=503, content={"detail": "Could not save user controls. Check the Supabase schema and service-role configuration."})
     return application
 
 

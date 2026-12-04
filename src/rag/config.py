@@ -69,11 +69,6 @@ class Settings(BaseSettings):
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_service_role_key: str = Field(default="", alias="SUPABASE_SERVICE_ROLE_KEY")
 
-    # Admin dashboard authentication (server-side only)
-    admin_email: str = Field(default="", alias="ADMIN_EMAIL")
-    admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
-    admin_session_secret: str = Field(default="", alias="ADMIN_SESSION_SECRET")
-
     # LangSmith observability & cost estimation
     langsmith_tracing: bool = Field(default=False, alias="LANGSMITH_TRACING")
     langsmith_api_key: str = Field(default="", alias="LANGSMITH_API_KEY")
