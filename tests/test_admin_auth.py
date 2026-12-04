@@ -1,11 +1,11 @@
-from __future__ import annotations;
+from __future__ import annotations
 
-from fastapi.testclient import TestClient;
+from fastapi.testclient import TestClient
 
-from api.index import create_app;
-from src.rag.admin_auth import authenticate_admin, create_admin_session, verify_admin_session;
-from src.rag.config import Settings;
-from src.rag.quota import TokenQuotaManager;
+from api.index import create_app
+from src.rag.admin_auth import authenticate_admin, create_admin_session, verify_admin_session
+from src.rag.config import Settings
+from src.rag.quota import TokenQuotaManager
 
 
 def _settings() -> Settings:
