@@ -23,6 +23,7 @@ from eval.metrics import (  # noqa: E402
 )
 from src.rag.config import get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
+from src.rag.logging_utils import flush_langsmith, get_langsmith_client  # noqa: E402
 
 
 def write_results_markdown(
@@ -71,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--results-md", type=Path, default=Path("eval/results.md"))
     parser.add_argument("--subset", type=int, default=None, help="Evaluate a stratified subset of N items.")
     parser.add_argument("--write-results", action="store_true", help="Overwrite eval/results.md.")
+    parser.add_argument("--publish-feedback", action="store_true", help="Publish evaluator scores to LangSmith for the Quality & Safety dashboard.")
     args = parser.parse_args(argv)
 
     from deepeval.test_case import LLMTestCase
@@ -88,6 +90,9 @@ def main(argv: list[str] | None = None) -> int:
         **{k: [] for k in geval_metrics},
     }
     failed_cases: list[dict[str, Any]] = []
+    feedback_client = get_langsmith_client(settings) if args.publish_feedback else None
+    feedback_published = 0
+    feedback_errors = 0
 
     for item in items:
         category = str(item.get("category") or item.get("type") or "answerable").lower()
@@ -118,6 +123,21 @@ def main(argv: list[str] | None = None) -> int:
                 metric, test_case, cache=cache, cache_key=cache_key
             )
             metric_scores[name].append(score)
+            if feedback_client is not None and res.run_id:
+                feedback_key = {
+                    "faithfulness": "online_faithfulness",
+                    "answer_relevancy": "online_answer_relevancy",
+                    "policy_correctness": "online_policy_correctness",
+                    "citation_quality": "online_citation_quality",
+                    "safe_refusal": "online_safe_refusal",
+                }.get(name)
+                if feedback_key:
+                    try:
+                        feedback_client.create_feedback(run_id=res.run_id, key=feedback_key, score=score)
+                        feedback_published += 1
+                    except Exception as exc:  # noqa: BLE001
+                        feedback_errors += 1
+                        print(f"Warning: could not publish {feedback_key}: {type(exc).__name__}", file=sys.stderr)
             if not passed:
                 failed_cases.append(
                     {
@@ -135,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         if vals
     }
     threshold_failures = check_thresholds(averages, thresholds)
+    if feedback_client is not None:
+        flush_langsmith(feedback_client)
 
     if args.write_results:
         write_results_markdown(
@@ -152,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
                 "averages": averages,
                 "threshold_failures": threshold_failures,
                 "failed_case_count": len(failed_cases),
+                "feedback_published": feedback_published,
+                "feedback_publish_errors": feedback_errors,
             },
             indent=2,
         )
