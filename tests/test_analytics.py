@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 from api.index import create_app
 from src.rag.analytics import (
+    _extract_run_fields,
     classify_budget_outlook,
     deduplicate_api_usage_records,
     estimate_cost_usd,
     fetch_analytics_snapshot,
-    _extract_run_fields,
     merge_and_deduplicate_runs,
     reconcile_generator_tokens,
     summarize_normalized_runs,
