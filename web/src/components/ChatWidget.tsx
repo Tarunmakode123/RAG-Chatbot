@@ -285,7 +285,7 @@ export function ChatWidget({
           onClick={() => onOpenChange(true)}
           aria-label="Open Brightwave Help Assistant"
           data-testid="chat-launcher"
-          className="group fixed bottom-5 right-5 z-40 flex items-center gap-3 rounded-full border border-teal-600/20 bg-teal-700 px-5 py-3.5 text-sm font-semibold text-white shadow-xl shadow-teal-950/25 transition duration-200 hover:-translate-y-0.5 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 dark:border-teal-400/20 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
+          className="group fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-3 z-40 flex items-center gap-2 rounded-full border border-teal-600/20 bg-teal-700 px-4 py-3 text-sm font-semibold text-white shadow-xl shadow-teal-950/25 transition duration-200 hover:-translate-y-0.5 hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:ring-offset-2 sm:bottom-5 sm:right-5 sm:gap-3 sm:px-5 sm:py-3.5 dark:border-teal-400/20 dark:bg-teal-500 dark:text-slate-950 dark:hover:bg-teal-400"
         >
           <span className="relative flex h-2.5 w-2.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
@@ -301,7 +301,7 @@ export function ChatWidget({
           role="dialog"
           aria-label="Brightwave Help Assistant Chat"
           data-testid="chat-panel"
-          className="fixed inset-0 z-50 flex flex-col bg-white shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-white/10 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[560px] sm:w-[385px] sm:rounded-2xl"
+          className="fixed inset-0 z-50 flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-white/10 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[min(560px,calc(100dvh-2.5rem))] sm:w-[min(385px,calc(100vw-2rem))] sm:rounded-2xl"
         >
           {/* Header */}
           <header className="flex items-start justify-between gap-2 border-b border-slate-800 bg-gradient-to-r from-slate-950 via-slate-900 to-teal-950 px-4 py-3.5 text-white sm:rounded-t-2xl">
@@ -372,7 +372,7 @@ export function ChatWidget({
           )}
 
           {/* Messages */}
-          <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
+          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-3 py-3 sm:px-4 sm:py-4">
             {messages.length === 0 && (
               <div className="space-y-3.5">
                 <div className="rounded-xl border border-teal-200/80 bg-gradient-to-br from-teal-50/90 to-white p-3.5 text-xs leading-relaxed text-slate-700 dark:border-teal-900/60 dark:from-teal-950/40 dark:to-slate-900 dark:text-slate-300">
@@ -562,7 +562,7 @@ export function ChatWidget({
               event.preventDefault();
               void sendMessage();
             }}
-            className="border-t border-slate-200 bg-slate-50/60 p-3 sm:rounded-b-2xl dark:border-slate-800 dark:bg-slate-950/50"
+            className="shrink-0 border-t border-slate-200 bg-slate-50/60 p-3 sm:rounded-b-2xl dark:border-slate-800 dark:bg-slate-950/50"
           >
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-sm focus-within:border-teal-600 focus-within:ring-1 focus-within:ring-teal-600 dark:border-slate-700 dark:bg-slate-900">
               <input
@@ -574,7 +574,7 @@ export function ChatWidget({
                 aria-label="Policy question input"
                 maxLength={1000}
                 disabled={isLoading}
-                className="w-full bg-transparent py-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                className="w-full min-w-0 bg-transparent py-2 text-base text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100 sm:text-sm"
               />
               <button
                 type="submit"
