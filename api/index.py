@@ -5,11 +5,13 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response, status
 from src.rag.admin_auth import COOKIE_NAME, SESSION_SECONDS, authenticate_admin, create_admin_session, verify_admin_session
+from src.rag.admin_store import append_audit, get_user_controls, list_audit, list_user_controls, save_user_control
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -67,13 +69,18 @@ def _client_ip(request: Request) -> str:
 
 
 def _user_quota_key(request: Request | None) -> str:
-    """Resolve user quota key from X-User-Id header or client IP."""
+    """Resolve identity from an opaque server-issued cookie, never a client identity header."""
     if request is None:
         return "anonymous"
-    user_id = request.headers.get("x-user-id", "").strip()
-    if user_id:
-        return user_id[:128]
-    return _client_ip(request)
+    user_id = request.cookies.get("brightwave_user")
+    return user_id[:64] if user_id else _client_ip(request)
+
+
+def _set_user_cookie(response: Response, request: Request) -> None:
+    if not request.cookies.get("brightwave_user"):
+        response.set_cookie("brightwave_user", uuid.uuid4().hex, max_age=31536000,
+                            httponly=True, secure=request.url.scheme == "https",
+                            samesite="lax", path="/")
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -176,10 +183,19 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         }
 
     @application.get("/api/quota")
-    def quota_status(request: Request) -> dict[str, object]:
+    def quota_status(request: Request, response: Response) -> dict[str, object]:
         """Return current user's remaining daily token quota."""
         mgr: TokenQuotaManager = application.state.quota_manager
-        return mgr.check_available(_user_quota_key(request)).to_dict()
+        raw_user = _user_quota_key(request)
+        cfg: Settings = application.state.settings
+        user_hash = mgr.hash_user_id(raw_user)
+        controls = get_user_controls(cfg, user_hash) if cfg.supabase_url and cfg.supabase_service_role_key else {}
+        limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
+        result = mgr.check_available(raw_user, limit_tokens=limit)
+        if controls.get("is_blocked"):
+            result.allowed = False
+        _set_user_cookie(response, request)
+        return result.to_dict()
 
     @application.post("/api/chat", response_model=ChatResponse)
     def chat(
@@ -191,8 +207,12 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         cfg: Settings = application.state.settings
         mgr: TokenQuotaManager = application.state.quota_manager
         user_key = _user_quota_key(request)
-
-        pre_quota = mgr.check_available(user_key)
+        user_hash = mgr.hash_user_id(user_key)
+        controls = get_user_controls(cfg, user_hash) if cfg.supabase_url and cfg.supabase_service_role_key else {}
+        if controls.get("is_blocked"):
+            return JSONResponse(status_code=403, content={"detail": "This user session has been blocked by an administrator."})
+        user_limit = int(controls.get("daily_token_quota") or cfg.daily_token_quota)
+        pre_quota = mgr.check_available(user_key, limit_tokens=user_limit)
         if not pre_quota.allowed:
             log_event("token_quota_exceeded", user_hash=pre_quota.user_hash)
             return JSONResponse(
@@ -246,12 +266,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             api_usage_records=chat_response.metadata.get("api_usage_records"),
             token_usage=chat_response.metadata.get("token_usage"),
             request_id=chat_response.metadata.get("request_id"),
+            limit_tokens=user_limit,
         )
         chat_response.metadata["quota"] = post_quota.to_dict()
 
         if response is not None:
             for h_key, h_val in post_quota.to_headers().items():
                 response.headers[h_key] = h_val
+            _set_user_cookie(response, request)
 
         log_event(
             "chat_completed",
