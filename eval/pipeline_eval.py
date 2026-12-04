@@ -23,7 +23,7 @@ from eval.metrics import (  # noqa: E402
 )
 from src.rag.config import get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
-from src.rag.logging_utils import flush_langsmith, get_langsmith_client  # noqa: E402
+from src.rag.logging_utils import create_langsmith_run_feedback, flush_langsmith, get_langsmith_client  # noqa: E402
 
 
 def write_results_markdown(
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                 }.get(name)
                 if feedback_key:
                     try:
-                        feedback_client.create_feedback(run_id=res.run_id, key=feedback_key, score=score)
+                        create_langsmith_run_feedback(run_id=res.run_id, key=feedback_key, score=score, comment=reason[:500] if reason else None, settings=settings)
                         feedback_published += 1
                     except Exception as exc:  # noqa: BLE001
                         feedback_errors += 1
