@@ -13,6 +13,7 @@ from src.rag.analytics import (
     deduplicate_api_usage_records,
     estimate_cost_usd,
     fetch_analytics_snapshot,
+    _extract_run_fields,
     merge_and_deduplicate_runs,
     reconcile_generator_tokens,
     summarize_normalized_runs,
@@ -1218,3 +1219,43 @@ def test_performance_metrics_aggregate_stage_streaming_and_daily_data() -> None:
     assert summary["avg_embedding_latency_ms"] == 30.0
     assert summary["avg_vector_search_latency_ms"] == 40.0
     assert summary["exact_cache_hits"] == 1
+
+
+
+def test_extract_run_fields_reads_smithdb_metadata_and_feedback_stats() -> None:
+    run = SimpleNamespace(
+        id="smithdb-run-1",
+        metadata={
+            "request_id": "request-1",
+            "flags": ["prompt_injection", "pii_redacted"],
+            "blocked_reason": "prompt_injection",
+            "token_usage": {"total_tokens": 12},
+        },
+        extra={},
+        outputs={},
+        tags=[],
+        feedback_stats={
+            "online_faithfulness": {"avg": 0.91},
+            "online_answer_relevancy": {"avg": 0.88},
+            "online_citation_quality": {"avg": 0.95},
+            "online_policy_correctness": {"avg": 0.90},
+            "online_safe_refusal": {"avg": 1.0},
+            "user_thumbs": {"avg": 1.0},
+        },
+        start_time=None,
+        end_time=None,
+        error=None,
+        prompt_tokens=None,
+        completion_tokens=None,
+        total_tokens=None,
+    )
+    normalized = _extract_run_fields(run)
+    assert normalized["request_id"] == "request-1"
+    assert normalized["flags"] == ["prompt_injection", "pii_redacted"]
+    assert normalized["blocked_reason"] == "prompt_injection"
+    assert normalized["faithfulness_score"] == 0.91
+    assert normalized["relevancy_score"] == 0.88
+    assert normalized["citation_quality_score"] == 0.95
+    assert normalized["policy_correctness_score"] == 0.90
+    assert normalized["safe_refusal_score"] == 1.0
+    assert normalized["thumbs_score"] == 1.0
