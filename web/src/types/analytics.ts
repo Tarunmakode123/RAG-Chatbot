@@ -139,6 +139,9 @@ export interface SummaryMetrics {
   thumbs_up_rate: number | null;
   avg_faithfulness: number | null;
   avg_answer_relevancy: number | null;
+  avg_policy_correctness?: number | null;
+  avg_citation_quality?: number | null;
+  avg_safe_refusal?: number | null;
 }
 
 export interface UserBreakdownRow extends SummaryMetrics {
@@ -245,6 +248,11 @@ export interface RecentRun {
   tags: string[];
   error: boolean;
   thumbs_score: number | null;
+  faithfulness_score?: number | null;
+  relevancy_score?: number | null;
+  policy_correctness_score?: number | null;
+  citation_quality_score?: number | null;
+  safe_refusal_score?: number | null;
   estimated_cost_usd?: number | null;
   cost_status?: string;
   pricing_tier?: string;
