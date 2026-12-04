@@ -1512,6 +1512,14 @@ def summarize_normalized_runs(
     pruned_count = sum(1 for r in query_records if r.get("context_pruned"))
     not_found_count = sum(1 for r in query_records if r.get("not_found_hit"))
 
+    retrieval_score_buckets = [
+        {"label": "0.90–1.00", "count": sum(1 for score in best_scores if score >= 0.90)},
+        {"label": "0.80–0.89", "count": sum(1 for score in best_scores if 0.80 <= score < 0.90)},
+        {"label": "0.70–0.79", "count": sum(1 for score in best_scores if 0.70 <= score < 0.80)},
+        {"label": "0.62–0.69", "count": sum(1 for score in best_scores if 0.62 <= score < 0.70)},
+        {"label": "Below 0.62", "count": sum(1 for score in best_scores if score < 0.62)},
+    ]
+
     thumbs_vals = [r["thumbs_score"] for r in query_records if r.get("thumbs_score") is not None]
     faith_vals = [
         r["faithfulness_score"] for r in query_records if r.get("faithfulness_score") is not None
@@ -1627,6 +1635,9 @@ def summarize_normalized_runs(
         "cache_hit_rate": round(cache_hits / distinct_queries, 4) if distinct_queries else 0.0,
         "avg_best_score": round(sum(best_scores) / len(best_scores), 4) if best_scores else None,
         "avg_similarity_score": round(sum(avg_scores) / len(avg_scores), 4) if avg_scores else None,
+        "retrieval_score_distribution": retrieval_score_buckets,
+        "retrieval_query_count": len(retrieval_records),
+        "retrieval_not_found_count": not_found_count,
         "avg_raw_chunks": (
             round(sum(r.get("raw_chunks", 0) for r in retrieval_records) / len(retrieval_records), 2)
             if retrieval_records
@@ -1974,6 +1985,13 @@ async def fetch_analytics_snapshot(
             "user_hash": r["user_hash"],
             "timestamp": r["timestamp"],
             "latency_ms": r["latency_ms"],
+            "best_score": r.get("best_score"),
+            "avg_chunk_score": r.get("avg_chunk_score"),
+            "raw_chunks": r.get("raw_chunks"),
+            "kept_chunks": r.get("kept_chunks"),
+            "context_pruned": r.get("context_pruned", False),
+            "not_found_hit": r.get("not_found_hit", False),
+            "blocked_reason": r.get("blocked_reason"),
             "stage_timings_ms": r.get("stage_timings_ms") or {},
             "embedding_latency_ms": r.get("embedding_latency_ms"),
             "vector_search_latency_ms": r.get("vector_search_latency_ms"),
