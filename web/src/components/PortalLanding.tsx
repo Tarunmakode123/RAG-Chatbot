@@ -140,14 +140,14 @@ export function PortalLanding() {
     <div className="flex min-h-screen flex-col">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-[#F7F6F2]/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#090D16]/90">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <BrightwaveLogo size="md" />
             <div>
-              <span className="block text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+              <span className="block truncate text-xs font-bold tracking-tight text-slate-900 dark:text-white sm:text-sm">
                 Brightwave Technologies
               </span>
-              <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="block truncate text-[10px] text-slate-500 dark:text-slate-400 sm:text-[11px]">
                 Employee Policy &amp; Help Portal
               </span>
             </div>
@@ -172,7 +172,7 @@ export function PortalLanding() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <Link
               href="/analytics"
               aria-label="Analytics Dashboard"
@@ -206,7 +206,7 @@ export function PortalLanding() {
       {/* Main Content */}
       <main className="portal-grid-bg flex-1">
         {/* Hero Split */}
-        <section className="mx-auto max-w-6xl px-4 pb-12 pt-12 sm:px-6 sm:pt-16">
+        <section className="mx-auto max-w-6xl px-3 pb-10 pt-8 sm:px-6 sm:pb-12 sm:pt-16">
           <div className="grid items-center gap-10 lg:grid-cols-12">
             {/* Left Hero */}
             <div className="lg:col-span-7">
@@ -215,7 +215,7 @@ export function PortalLanding() {
                 <span>Grounded exclusively in 2 internal policy handbooks</span>
               </div>
 
-              <h1 className="text-4xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-5xl sm:leading-[1.1]">
+              <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-5xl sm:leading-[1.1]">
                 Answers from Brightwave policy handbooks, cited down to the page.
               </h1>
 
@@ -347,7 +347,7 @@ export function PortalLanding() {
         </section>
 
         {/* Policy Domain Cards */}
-        <section id="policies" className="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+        <section id="policies" className="mx-auto max-w-6xl px-3 pb-12 sm:px-6 sm:pb-16">
           <div className="mb-6 flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
             <div>
               <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -553,7 +553,7 @@ export function PortalLanding() {
       {/* Footer */}
       <footer className="border-t border-slate-200 bg-white/80 py-6 dark:border-slate-800 dark:bg-slate-950/80">
         <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-3 px-4 text-xs text-slate-500 dark:text-slate-400 sm:flex-row sm:items-center sm:px-6">
-          <div className="flex items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <BrightwaveLogo size="sm" />
             <span>
               Brightwave Technologies Pvt. Ltd. (Fictional) · Demo using fictional company documents
