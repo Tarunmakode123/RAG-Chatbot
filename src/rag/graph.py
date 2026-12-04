@@ -591,6 +591,8 @@ def build_rag_graph(
                 "avg_score": round(best_score, 4),
                 "raw_chunks": len(raw_contexts),
                 "kept_chunks": 0,
+                "raw_chunk_scores": [round(float(c.score), 4) for c in raw_contexts],
+                "kept_chunk_scores": [],
             }
             _attach_span_metadata(
                 {
@@ -616,6 +618,8 @@ def build_rag_graph(
             "avg_score": avg_score,
             "kept_chunks": len(pruned),
             "raw_chunks": len(raw_contexts),
+            "raw_chunk_scores": [round(float(c.score), 4) for c in raw_contexts],
+            "kept_chunk_scores": [round(float(c.score), 4) for c in pruned],
         }
         _record_active_telemetry(retrieval_stats=stats, flags=flags)
         _attach_span_metadata(
