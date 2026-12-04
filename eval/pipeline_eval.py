@@ -23,7 +23,11 @@ from eval.metrics import (  # noqa: E402
 )
 from src.rag.config import get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
-from src.rag.logging_utils import create_langsmith_run_feedback, flush_langsmith, get_langsmith_client  # noqa: E402
+from src.rag.logging_utils import (  # noqa: E402
+    create_langsmith_run_feedback,
+    flush_langsmith,
+    get_langsmith_client,
+)
 
 
 def write_results_markdown(
