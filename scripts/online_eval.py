@@ -19,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from eval.metrics import build_gemini_judge, create_rag_metrics, measure_with_retry  # noqa: E402
 from src.rag.config import get_settings  # noqa: E402
-from src.rag.logging_utils import get_langsmith_client  # noqa: E402
+from src.rag.logging_utils import create_langsmith_run_feedback, get_langsmith_client, get_langsmith_project_id  # noqa: E402
 
 
 def compute_trace_summary(runs: list[Any]) -> dict[str, Any]:
@@ -61,7 +61,7 @@ async def _run_online_eval(args: argparse.Namespace) -> int:
 
     project_name = args.project or settings.langsmith_project
     project = await client.aread_project(project_name=project_name)
-    project_id = str(getattr(project, "id", "") or "")
+    project_id = str(getattr(project, "id", "") or "") or get_langsmith_project_id(settings)
     if not project_id:
         print(f"Could not resolve LangSmith project ID for {project_name!r}.", file=sys.stderr)
         return 1
@@ -107,12 +107,16 @@ async def _run_online_eval(args: argparse.Namespace) -> int:
             for metric_key in ("faithfulness", "answer_relevancy"):
                 score, _, reason = measure_with_retry(metrics[metric_key], tc)
                 # Feedback writes remain synchronous; only trace retrieval uses the async API.
-                client.create_feedback(
-                    run_id=run.id,
+                feedback_ok = create_langsmith_run_feedback(
+                    run_id=str(run.id),
                     key=f"online_{metric_key}",
                     score=score,
                     comment=reason[:500] if reason else None,
+                    settings=settings,
+                    session_id=project_id,
                 )
+                if not feedback_ok:
+                    print(json.dumps({"event": "feedback_write_failed", "run_id": str(run.id), "key": f"online_{metric_key}"}), file=sys.stderr)
             scored_count += 1
 
     print(json.dumps({"summary": summary, "sampled_scored": scored_count}, indent=2))
