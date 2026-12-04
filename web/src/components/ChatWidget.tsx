@@ -227,19 +227,21 @@ export function ChatWidget({
   }
 
   async function handleFeedback(messageId: string, runId: string | null | undefined, score: 0 | 1) {
-    setMessages((prev) =>
-      prev.map((msg) => (msg.id === messageId ? { ...msg, feedbackScore: score } : msg))
-    );
-
     if (!runId) return;
     try {
-      await fetch("/api/feedback", {
+      const response = await fetch("/api/feedback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ run_id: runId, score }),
       });
+      if (!response.ok) return;
+      const result = (await response.json()) as { status?: string };
+      if (result.status !== "recorded") return;
+      setMessages((prev) =>
+        prev.map((msg) => (msg.id === messageId ? { ...msg, feedbackScore: score } : msg))
+      );
     } catch {
-      // Non-blocking feedback submission
+      // Keep the UI unchanged when the feedback endpoint cannot confirm persistence.
     }
   }
 
