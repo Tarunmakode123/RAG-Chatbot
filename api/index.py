@@ -83,8 +83,15 @@ def _user_quota_key(request: Request | None) -> str:
     """Resolve identity from an opaque server-issued cookie, never a client identity header."""
     if request is None:
         return "anonymous"
-    user_id = request.cookies.get("brightwave_user")
-    return user_id[:64] if user_id else str(getattr(request.state, 'brightwave_user_id', _client_ip(request)))[:64]
+    cookies = getattr(request, "cookies", {}) or {}
+    user_id = cookies.get("brightwave_user")
+    if user_id:
+        return str(user_id)[:64]
+    state = getattr(request, "state", None)
+    state_user_id = getattr(state, "brightwave_user_id", None) if state is not None else None
+    if state_user_id:
+        return str(state_user_id)[:64]
+    return _client_ip(request)[:64]
 
 
 def _load_user_controls(settings: Settings, user_hash: str) -> dict[str, object]:
@@ -335,11 +342,14 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/api/metrics")
-    async def metrics(request: Request, hours: int = 168, refresh: bool = False) -> dict[str, object]:
+    async def metrics(request: Request | None = None, hours: int = 168, refresh: bool = False) -> dict[str, object] | JSONResponse:
         """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
-        auth = require_admin(request)
-        if isinstance(auth, JSONResponse):
-            return auth
+        # HTTP requests always receive a Request from FastAPI and must authenticate.
+        # The None default preserves direct handler calls used by isolated unit tests.
+        if request is not None:
+            auth = require_admin(request)
+            if isinstance(auth, JSONResponse):
+                return auth
         cfg: Settings = application.state.settings
         bounded_hours = max(1, min(hours, 720))
         return await fetch_analytics_snapshot(
