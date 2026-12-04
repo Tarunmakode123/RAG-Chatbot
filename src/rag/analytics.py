@@ -8,6 +8,7 @@ import math
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 
 from src.rag.config import Settings, get_settings
@@ -670,6 +671,14 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
     avg_chunk_score = retrieval_stats.get("avg_score")
     if avg_chunk_score is None and scores_from_sources:
         avg_chunk_score = round(sum(scores_from_sources) / len(scores_from_sources), 4)
+    raw_chunk_scores = [
+        float(score) for score in (retrieval_stats.get("raw_chunk_scores") or [])
+        if isinstance(score, (int, float)) and not isinstance(score, bool)
+    ]
+    kept_chunk_scores = [
+        float(score) for score in (retrieval_stats.get("kept_chunk_scores") or scores_from_sources)
+        if isinstance(score, (int, float)) and not isinstance(score, bool)
+    ]
     context_pruned = "context_pruned" in flags
     not_found_hit = (
         blocked_reason == "not_found"
@@ -716,6 +725,8 @@ def _extract_run_fields(run: Any, *, settings: Settings | None = None) -> dict[s
         "raw_chunks": raw_chunks,
         "best_score": float(best_score) if best_score is not None else None,
         "avg_chunk_score": float(avg_chunk_score) if avg_chunk_score is not None else None,
+        "raw_chunk_scores": raw_chunk_scores,
+        "kept_chunk_scores": kept_chunk_scores,
         "context_pruned": context_pruned,
         "not_found_hit": not_found_hit,
         "error": has_error,
@@ -1512,6 +1523,19 @@ def summarize_normalized_runs(
     pruned_count = sum(1 for r in query_records if r.get("context_pruned"))
     not_found_count = sum(1 for r in query_records if r.get("not_found_hit"))
 
+    all_chunk_scores = [
+        float(score)
+        for record in retrieval_records
+        for score in (record.get("raw_chunk_scores") or [])
+    ]
+    chunk_score_distribution = [
+        {"label": "0.90–1.00", "count": sum(1 for score in all_chunk_scores if score >= 0.90)},
+        {"label": "0.80–0.89", "count": sum(1 for score in all_chunk_scores if 0.80 <= score < 0.90)},
+        {"label": "0.70–0.79", "count": sum(1 for score in all_chunk_scores if 0.70 <= score < 0.80)},
+        {"label": "0.62–0.69", "count": sum(1 for score in all_chunk_scores if 0.62 <= score < 0.70)},
+        {"label": "Below 0.62", "count": sum(1 for score in all_chunk_scores if score < 0.62)},
+    ]
+
     retrieval_score_buckets = [
         {"label": "0.90–1.00", "count": sum(1 for score in best_scores if score >= 0.90)},
         {"label": "0.80–0.89", "count": sum(1 for score in best_scores if 0.80 <= score < 0.90)},
@@ -1636,6 +1660,8 @@ def summarize_normalized_runs(
         "avg_best_score": round(sum(best_scores) / len(best_scores), 4) if best_scores else None,
         "avg_similarity_score": round(sum(avg_scores) / len(avg_scores), 4) if avg_scores else None,
         "retrieval_score_distribution": retrieval_score_buckets,
+        "chunk_score_distribution": chunk_score_distribution,
+        "chunk_score_sample_count": len(all_chunk_scores),
         "retrieval_query_count": len(retrieval_records),
         "retrieval_not_found_count": not_found_count,
         "avg_raw_chunks": (
@@ -2023,6 +2049,33 @@ async def fetch_analytics_snapshot(
         for r in records[:25]
     ]
 
+    retrieval_runs = [
+        {
+            "run_id": r["run_id"],
+            "request_id": r["request_id"],
+            "run_url": r["run_url"],
+            "timestamp": r["timestamp"],
+            "latency_ms": r["latency_ms"],
+            "best_score": r.get("best_score"),
+            "avg_chunk_score": r.get("avg_chunk_score"),
+            "raw_chunks": r.get("raw_chunks"),
+            "kept_chunks": r.get("kept_chunks"),
+            "raw_chunk_scores": r.get("raw_chunk_scores") or [],
+            "kept_chunk_scores": r.get("kept_chunk_scores") or [],
+            "context_pruned": r.get("context_pruned", False),
+            "not_found_hit": r.get("not_found_hit", False),
+            "blocked_reason": r.get("blocked_reason"),
+            "error": r.get("error", False),
+            "error_type": r.get("error_type"),
+            "stage_timings_ms": r.get("stage_timings_ms") or {},
+            "embedding_latency_ms": r.get("embedding_latency_ms"),
+            "vector_search_latency_ms": r.get("vector_search_latency_ms"),
+            "generation_duration_ms": r.get("generation_duration_ms"),
+            "cache_status": r.get("cache_status"),
+        }
+        for r in retrieval_records[:100]
+    ]
+
     model_buckets: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
         if rec["llm_calls"] > 0 or (rec.get("total_tokens") or 0) > 0:
@@ -2146,6 +2199,16 @@ async def fetch_analytics_snapshot(
             "embed_model": emb_model_name,
             "llm_model": llm_model_name,
             "fast_model": cfg.gemini_fast_model,
+            "pinecone_namespace": cfg.pinecone_namespace,
+            "pinecone_index_host": urlsplit(cfg.pinecone_index_host.strip()).hostname
+                if cfg.pinecone_index_host.strip() else None,
+            "pinecone_index_configured": bool(
+                cfg.pinecone_api_key.strip() and cfg.pinecone_index_host.strip()
+            ),
+            "semantic_cache_enabled": cfg.enable_semantic_cache,
+            "semantic_cache_threshold": cfg.semantic_cache_threshold,
+            "context_score_gap": cfg.context_score_gap,
+            "max_context_chars": cfg.max_context_chars,
         },
         "live_summary": overall,
         "latency_distribution": lat_buckets,
@@ -2157,6 +2220,7 @@ async def fetch_analytics_snapshot(
         "budget": budget_status,
         "experiments": experiments,
         "recent_runs": recent_runs,
+        "retrieval_runs": retrieval_runs,
         "benchmarks": load_saved_benchmarks(),
     }
     if direct_gemini_records is None:
