@@ -420,6 +420,38 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         except Exception:
             return JSONResponse(status_code=503, content={"detail":"Could not persist audit event."})
 
+    @application.get("/api/admin/controls")
+    def admin_controls(request: Request) -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        try:
+            return JSONResponse(content={"controls": list_user_controls(application.state.settings)})
+        except Exception:
+            return JSONResponse(status_code=503, content={"detail": "User controls storage is unavailable."})
+
+    @application.put("/api/admin/users/{user_hash}")
+    async def update_admin_user(user_hash: str, request: Request) -> Response:
+        session = require_admin(request)
+        if isinstance(session, JSONResponse):
+            return session
+        if len(user_hash) != 16 or any(ch not in "0123456789abcdef" for ch in user_hash.lower()):
+            return JSONResponse(status_code=400, content={"detail": "Invalid anonymized user hash."})
+        body = await request.json()
+        blocked = bool(body.get("is_blocked", False))
+        quota = body.get("daily_token_quota")
+        if quota is not None and (not isinstance(quota, int) or quota < 100 or quota > 100000000):
+            return JSONResponse(status_code=400, content={"detail": "Quota must be between 100 and 100,000,000 tokens."})
+        cfg = application.state.settings
+        admin_email = str(session.get("sub", ""))
+        try:
+            save_user_control(cfg, user_hash=user_hash, is_blocked=blocked, daily_token_quota=quota, note=str(body.get("note", "")), admin_email=admin_email)
+            append_audit(cfg, admin_email=admin_email, action="user_block" if blocked else "user_unblock", target_hash=user_hash, details={"daily_token_quota": quota})
+            if quota is not None:
+                append_audit(cfg, admin_email=admin_email, action="quota_change", target_hash=user_hash, details={"daily_token_quota": quota})
+            return JSONResponse(content={"saved": True})
+        except Exception:
+            return JSONResponse(status_code=503, content={"detail": "Could not save user controls. Check the Supabase schema and service-role configuration."})
     return application
 
 
