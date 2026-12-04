@@ -14,6 +14,8 @@ def _request(settings: Settings, method: str, table: str, **kwargs: Any) -> list
     if not url or not key:
         raise RuntimeError("Supabase admin storage is not configured.")
     headers = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    extra_headers = kwargs.pop("headers", {})
+    headers.update(extra_headers)
     with httpx.Client(timeout=8.0) as client:
         response = client.request(method, f"{url}/rest/v1/{table}", headers=headers, **kwargs)
         response.raise_for_status()
