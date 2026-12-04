@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import random
 import sys
@@ -50,14 +51,8 @@ def compute_trace_summary(runs: list[Any]) -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Sample recent root traces from LangSmith, score Faithfulness & Answer Relevancy, and post feedback."""
-    parser = argparse.ArgumentParser(description="Sampled online evaluation over LangSmith traces.")
-    parser.add_argument("--project", default=None, help="LangSmith project name (defaults to settings).")
-    parser.add_argument("--hours", type=int, default=24, help="Lookback window in hours.")
-    parser.add_argument("--sample", type=int, default=10, help="Number of traces to score.")
-    args = parser.parse_args(argv)
-
+async def _run_online_eval(args: argparse.Namespace) -> int:
+    """Query recent root traces asynchronously, score a sample, and post feedback."""
     settings = get_settings()
     client = get_langsmith_client(settings)
     if client is None:
@@ -65,20 +60,28 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     project_name = args.project or settings.langsmith_project
-    start_time = datetime.now(UTC) - timedelta(hours=args.hours)
-    runs = list(
-        client.list_runs(
-            project_name=project_name,
-            is_root=True,
-            start_time=start_time,
-            limit=100,
-        )
-    )
-    summary = compute_trace_summary(runs)
+    project = await client.aread_project(project_name=project_name)
+    project_id = str(getattr(project, "id", "") or "")
+    if not project_id:
+        print(f"Could not resolve LangSmith project ID for {project_name!r}.", file=sys.stderr)
+        return 1
 
+    start_time = datetime.now(UTC) - timedelta(hours=args.hours)
+    runs: list[Any] = []
+    async for run in client.runs.query(
+        project_ids=[project_id],
+        is_root=True,
+        min_start_time=start_time,
+        page_size=100,
+        selects=["ID", "INPUTS", "OUTPUTS", "START_TIME", "END_TIME", "ERROR"],
+    ):
+        runs.append(run)
+        if len(runs) >= 100:
+            break
+
+    summary = compute_trace_summary(runs)
     answerable_runs = [
-        r
-        for r in runs
+        r for r in runs
         if (r.outputs or {}).get("answer")
         and (r.outputs or {}).get("sources")
         and (r.outputs or {}).get("blocked_reason") is None
@@ -98,12 +101,12 @@ def main(argv: list[str] | None = None) -> int:
             sources = (run.outputs or {}).get("sources") or []
             contexts = [
                 f"[{s.get('file', '')} p.{s.get('page', '')}] {s.get('snippet', '')}"
-                for s in sources
-                if isinstance(s, dict)
+                for s in sources if isinstance(s, dict)
             ]
             tc = LLMTestCase(input=question, actual_output=answer, retrieval_context=contexts)
             for metric_key in ("faithfulness", "answer_relevancy"):
                 score, _, reason = measure_with_retry(metrics[metric_key], tc)
+                # Feedback writes remain synchronous; only trace retrieval uses the async API.
                 client.create_feedback(
                     run_id=run.id,
                     key=f"online_{metric_key}",
@@ -115,6 +118,15 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"summary": summary, "sampled_scored": scored_count}, indent=2))
     return 0
 
+
+def main(argv: list[str] | None = None) -> int:
+    """Parse CLI options and run the async LangSmith query workflow exactly once."""
+    parser = argparse.ArgumentParser(description="Sampled online evaluation over LangSmith traces.")
+    parser.add_argument("--project", default=None, help="LangSmith project name (defaults to settings).")
+    parser.add_argument("--hours", type=int, default=24, help="Lookback window in hours.")
+    parser.add_argument("--sample", type=int, default=10, help="Number of traces to score.")
+    args = parser.parse_args(argv)
+    return asyncio.run(_run_online_eval(args))
 
 if __name__ == "__main__":
     raise SystemExit(main())

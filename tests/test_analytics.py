@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -513,14 +514,24 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
         )
     ]
 
+    class FakeRuns:
+        query_kwargs: dict[str, object] = {}
+
+        async def query(self, **kwargs: object):
+            self.query_kwargs = kwargs
+            for run in fake_runs:
+                yield run
+
     class FakeClient:
-        def read_project(self, **kwargs: object):
-            return SimpleNamespace(url="https://smith.langchain.com/o/org/projects/p/proj")
+        def __init__(self) -> None:
+            self.runs = FakeRuns()
 
-        def list_runs(self, **kwargs: object):
-            return iter(fake_runs)
+        async def aread_project(self, **kwargs: object):
+            return SimpleNamespace(
+                id="00000000-0000-0000-0000-000000000001",
+                url="https://smith.langchain.com/o/org/projects/p/proj",
+            )
 
-    monkeypatch.setattr("src.rag.analytics.get_langsmith_client", lambda cfg: FakeClient())
     monkeypatch.setattr("src.rag.analytics.BENCHMARK_DIR", tmp_path)
 
     settings = Settings(
@@ -528,7 +539,18 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
         LANGSMITH_API_KEY="ls-test",
         LANGSMITH_PROJECT="brightwave-test",
     )
-    payload = fetch_analytics_snapshot(settings=settings, hours=24, bypass_cache=True)
+    fake_client = FakeClient()
+    monkeypatch.setattr("src.rag.analytics.get_langsmith_client", lambda cfg: fake_client)
+    payload = asyncio.run(
+        fetch_analytics_snapshot(settings=settings, hours=24, bypass_cache=True)
+    )
+    assert fake_client.runs.query_kwargs["project_ids"] == [
+        "00000000-0000-0000-0000-000000000001"
+    ]
+    assert fake_client.runs.query_kwargs["is_root"] is True
+    assert fake_client.runs.query_kwargs["page_size"] == 100
+    assert "min_start_time" in fake_client.runs.query_kwargs
+    assert "OUTPUTS" in fake_client.runs.query_kwargs["selects"]
     assert payload["langsmith_connected"] is True
     assert payload["live_summary"]["total_runs"] == 1
     assert payload["live_summary"]["total_conversations"] == 1
@@ -542,7 +564,7 @@ def test_fetch_analytics_snapshot_from_mock_langsmith(
 
     app = create_app(settings)
     metrics_fn = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/metrics")
-    api_res = metrics_fn(hours=24, refresh=True)
+    api_res = asyncio.run(metrics_fn(hours=24, refresh=True))
     assert api_res["live_summary"]["total_runs"] == 1
     assert api_res["live_summary"]["reasoning_tokens"] == 90
 

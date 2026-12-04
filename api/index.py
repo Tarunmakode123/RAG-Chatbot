@@ -291,11 +291,11 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/api/metrics")
-    def metrics(hours: int = 168, refresh: bool = False) -> dict[str, object]:
+    async def metrics(hours: int = 168, refresh: bool = False) -> dict[str, object]:
         """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
         cfg: Settings = application.state.settings
         bounded_hours = max(1, min(hours, 720))
-        return fetch_analytics_snapshot(
+        return await fetch_analytics_snapshot(
             settings=cfg,
             hours=bounded_hours,
             bypass_cache=refresh,

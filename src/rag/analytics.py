@@ -1688,7 +1688,7 @@ def classify_budget_outlook(
     return "within_limit"
 
 
-def fetch_analytics_snapshot(
+async def fetch_analytics_snapshot(
     *,
     settings: Settings | None = None,
     hours: int = 168,
@@ -1714,21 +1714,27 @@ def fetch_analytics_snapshot(
 
     if client is not None:
         try:
-            try:
-                proj = client.read_project(project_name=cfg.langsmith_project)
-                langsmith_project_url = str(getattr(proj, "url", "") or "")
-            except Exception:  # noqa: BLE001
-                langsmith_project_url = ""
+            proj = await client.aread_project(project_name=cfg.langsmith_project)
+            langsmith_project_url = str(getattr(proj, "url", "") or "")
+            project_id = str(getattr(proj, "id", "") or "")
+            if not project_id:
+                raise RuntimeError("LangSmith project ID could not be resolved")
 
             start_time = datetime.now(UTC) - timedelta(hours=hours)
-            raw_runs = list(
-                client.list_runs(
-                    project_name=cfg.langsmith_project,
-                    is_root=True,
-                    start_time=start_time,
-                    limit=limit,
-                )
-            )
+            async for run in client.runs.query(
+                project_ids=[project_id],
+                is_root=True,
+                min_start_time=start_time,
+                page_size=min(max(limit, 1), 1000),
+                selects=[
+                    "ID", "START_TIME", "END_TIME", "ERROR", "EXTRA",
+                    "OUTPUTS", "TAGS", "PROMPT_TOKENS", "COMPLETION_TOKENS",
+                    "TOTAL_TOKENS",
+                ],
+            ):
+                raw_runs.append(run)
+                if len(raw_runs) >= limit:
+                    break
         except Exception as exc:  # noqa: BLE001 - return graceful empty telemetry on API fault
             langsmith_error = type(exc).__name__
 
