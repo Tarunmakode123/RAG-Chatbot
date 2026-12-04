@@ -342,7 +342,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         )
 
     @application.get("/api/metrics")
-    async def metrics(request: Request | None = None, hours: int = 168, refresh: bool = False) -> dict[str, object] | JSONResponse:
+    async def metrics(request: Request = None, hours: int = 168, refresh: bool = False) -> dict[str, object] | JSONResponse:
         """Return live LangSmith telemetry aggregates and Before/After benchmark snapshots."""
         # HTTP requests always receive a Request from FastAPI and must authenticate.
         # The None default preserves direct handler calls used by isolated unit tests.
