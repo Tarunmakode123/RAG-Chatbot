@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowLeft, CheckCircle2 } from "lucide-react";
 import { useAnalytics } from "@/context/AnalyticsContext";
 import { pctDelta } from "@/types/analytics";
+import { AdminUserControls } from "@/components/AdminUserControls";
 
 export default function UsersAndBenchmarksPage() {
   const { data } = useAnalytics();
@@ -118,6 +119,8 @@ export default function UsersAndBenchmarksPage() {
           </table>
         </div>
       </section>
+
+      <AdminUserControls />
 
       {/* Before vs After Benchmark Comparison */}
       <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
