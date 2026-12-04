@@ -331,6 +331,18 @@ class TokenQuotaManager:
                 limit_tokens=limit_tokens,
             )
 
+    def reset_user_hash(self, user_hash: str) -> bool:
+        """Reset quota counters for an already-hashed user identifier."""
+        if len(user_hash) != 16 or any(ch not in "0123456789abcdef" for ch in user_hash.lower()):
+            raise ValueError("Invalid user hash.")
+        with self._lock:
+            self._local_usage.pop(user_hash, None)
+            self._seen_request_ids.clear()
+            self._seen_request_order.clear()
+        if self.uses_redis:
+            key = f"brightwave:quota:{user_hash}"
+            self._redis_pipeline([["DEL", key, f"{key}:gen", f"{key}:emb", f"{key}:emb_missing"]])
+        return True
     def _mark_seen_request(self, request_id: str | None) -> bool:
         """Return True if request_id is new (or None); False if already consumed."""
         if not request_id:
