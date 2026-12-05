@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -122,11 +123,16 @@ def main(argv: list[str] | None = None) -> int:
     feedback_published = 0
     feedback_errors = 0
 
-    for item in items:
+    total_items = len(items)
+    for item_index, item in enumerate(items, start=1):
+        case_started = time.monotonic()
         category = str(item.get("category") or item.get("type") or "answerable").lower()
         question = item["question"]
         expected_answer = item.get("expected_answer") or item.get("expected_behavior") or ""
+        print(f"[Run 02] Case {item_index}/{total_items} ({item.get('id', 'unknown')}): running RAG pipeline", flush=True)
+        pipeline_started = time.monotonic()
         res = run_pipeline(question, settings=settings)
+        print(f"[Run 02] Case {item_index}/{total_items}: RAG pipeline completed in {time.monotonic() - pipeline_started:.1f}s; {len(res.sources)} sources", flush=True)
 
         retrieval_texts = [f"[{s.file} p.{s.page}] {s.snippet}" for s in res.sources]
         test_case = LLMTestCase(
@@ -159,12 +165,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             active_metrics = {"safe_refusal": geval_metrics["safe_refusal"]}
 
-        for name, metric in active_metrics.items():
+        for metric_index, (name, metric) in enumerate(active_metrics.items(), start=1):
+            print(f"[Run 02] Case {item_index}/{total_items} metric {metric_index}/{len(active_metrics)}: {name}", flush=True)
+            metric_started = time.monotonic()
             cache_key = EvalCache.make_key(["pipeline", name, question, res.answer, retrieval_texts])
             was_cached = cache.get(cache_key) is not None
             score, passed, reason = measure_with_retry(
                 metric, test_case, cache=cache, cache_key=cache_key
             )
+            print(f"[Run 02] Metric {name} finished in {time.monotonic() - metric_started:.1f}s (cached={was_cached}, passed={passed})", flush=True)
             case_record["metrics"][name] = {
                 "score": score,
                 "passed": passed,
@@ -203,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                 )
         case_results.append(case_record)
+        print(f"[Run 02] Case {item_index}/{total_items} finished in {time.monotonic() - case_started:.1f}s", flush=True)
 
     averages = {
         name: round(sum(vals) / len(vals), 4)
