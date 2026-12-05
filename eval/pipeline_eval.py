@@ -120,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         **{k: [] for k in rag_metrics},
         **{k: [] for k in geval_metrics},
     }
+    evaluation_errors: list[str] = []
     failed_cases: list[dict[str, Any]] = []
     case_results: list[dict[str, Any]] = []
     metric_counts: dict[str, dict[str, int]] = {}
@@ -236,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 metric_counts.setdefault(name, {"evaluated": 0, "passed": 0, "failed": 0})
                 metric_counts[name]["evaluated"] += 1
                 metric_counts[name]["failed"] += 1
+                evaluation_errors.append(f"{case_record['id']}:{name}")
                 failed_cases.append({
                     "id": case_record["id"],
                     "category": category,
@@ -308,6 +310,10 @@ def main(argv: list[str] | None = None) -> int:
         if vals
     }
     threshold_failures = check_thresholds(averages, thresholds)
+    if evaluation_errors:
+        threshold_failures.extend(
+            f"evaluation_error: {item}" for item in evaluation_errors
+        )
     if feedback_client is not None:
         flush_langsmith(feedback_client)
 
