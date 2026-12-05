@@ -13,13 +13,13 @@ Run 01 is the six-item stratified CI subset recorded in [03-run-01-baseline.md](
 | P2 | Chunk strategy not yet compared | No measured chunk experiment in Run 01 | Compare 400/800/1200-character chunks in isolated namespaces on the same answerable set. |
 | P3 | Latency improvement not measured | No baseline p50/p95 in Run 01 | Establish a comparable latency baseline before introducing streaming or optimizations. |
 
-## Completed interventions
+## Implemented intervention — awaiting evaluation
 
-No retrieval, prompt, reranker, hybrid-search, streaming or latency optimization has yet been validated by a subsequent evaluation run.
+The following retrieval change is implemented on the isolated `eval/run-02-optimized` branch. Its effect on retrieval or answer quality is **not yet measured**.
 
 | Change ID | Date | Component | Hypothesis | Files / commit | Status | Validation |
 |---|---|---|---|---|---|---|
-| — | — | — | No measured intervention recorded yet | — | Pending | Run 02 required |
+| H01 | 2026-12-05 | Retrieval ranking | Fuse Pinecone dense ranking with local BM25 lexical ranking using weighted reciprocal-rank fusion; preserve dense scores for confidence thresholding. | `src/rag/retriever.py`, `src/rag/graph.py`, `src/rag/config.py`, `tests/test_retriever.py`; graph integration commit `ffb1062` | Implemented; test/CI verification pending | Unit tests and same six-case evaluation required |
 
 ## Experiment discipline
 
