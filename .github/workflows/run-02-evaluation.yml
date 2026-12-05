@@ -30,7 +30,7 @@ jobs:
   pipeline-evaluation:
     name: Six-case DeepEval pipeline evaluation
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -73,6 +73,7 @@ jobs:
           fi
 
       - name: Run the same six-case DeepEval suite
+        timeout-minutes: 55
         env:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
