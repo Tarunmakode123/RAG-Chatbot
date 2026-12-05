@@ -121,8 +121,8 @@ def hybrid_rerank(
     query: str,
     chunks: list[RetrievedChunk],
     *,
-    dense_weight: float = 0.65,
-    lexical_weight: float = 0.35,
+    dense_weight: float = 0.45,
+    lexical_weight: float = 0.55,
     rrf_constant: int = 60,
 ) -> list[RetrievedChunk]:
     """Fuse Pinecone dense rank with BM25 lexical rank without changing similarity scores."""
