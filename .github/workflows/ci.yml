@@ -1,4 +1,4 @@
-name: CI and Vercel Production Deploy
+name: CI
 
 on:
   pull_request:
@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   lint-test-eval:
-    name: Python lint, tests and optional RAG evaluation
+    name: Python lint, tests and required RAG evaluation
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +45,25 @@ jobs:
           LANGSMITH_TRACING: "false"
         run: pytest -v --tb=short
 
-      - name: Run DeepEval subset gate when provider credentials are configured
+      - name: Verify required evaluation configuration
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
+          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+          PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
+        run: |
+          missing=()
+          for name in GOOGLE_API_KEY GEMINI_MODEL GEMINI_EMBED_MODEL PINECONE_API_KEY PINECONE_INDEX_HOST; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::error::Required DeepEval configuration is missing: %s\n' "${missing[*]}"
+            echo "Configure the listed GitHub Actions secrets/variables; evaluation is a required CI gate and will not be skipped."
+            exit 1
+          fi
+
+      - name: Run required DeepEval subset gate
         env:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
@@ -54,12 +72,8 @@ jobs:
           GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
-        run: |
-          if [ -z "$GOOGLE_API_KEY" ] || [ -z "$GEMINI_MODEL" ] || [ -z "$GEMINI_EMBED_MODEL" ] || [ -z "$PINECONE_API_KEY" ] || [ -z "$PINECONE_INDEX_HOST" ]; then
-            echo "::notice::Skipping DeepEval: Gemini and Pinecone credentials/model variables are not configured."
-            exit 0
-          fi
-          python eval/pipeline_eval.py --subset 6
+          PINECONE_NAMESPACE: brightwave-policies
+        run: python eval/pipeline_eval.py --subset 6
 
   web-build:
     name: Frontend install, type-check and production build
