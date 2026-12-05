@@ -197,3 +197,51 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
    We instantiate DeepEval's native `GeminiModel` reading `GEMINI_MODEL` and `GOOGLE_API_KEY` from environment variables, throttle requests, retry with exponential backoff, cache judged results by input/context hash in `eval/.cache/eval_cache.json`, and use `--subset` for fast CI gating.
 8. **What is the difference between your offline and online evaluation pipelines?**
    Offline evaluation compares the system against `eval/golden_dataset.json` (using both reference-based metrics like `ContextualRecall` / `Policy Correctness` and `Safe Refusal`) on every PR/push. Online evaluation samples real production traces from LangSmith on a daily schedule and scores them with reference-free metrics (`Faithfulness` and `Answer Relevancy`) alongside user thumbs feedback.
+
+
+---
+
+## Document Management Foundation (Phase 1)
+
+The document-management foundation and protected API are implemented in the isolated feature branch `feat/document-storage-schema`. The admin document-library UI and background ingestion/re-index worker remain follow-up work.
+
+### Storage design
+- Supabase Storage bucket: `rag-documents` (**private**, never public).
+- Maximum object size: **50 MiB**.
+- Allowed formats: PDF, DOC/DOCX, XLS/XLSX, TXT, Markdown, and CSV.
+- Metadata registry: `public.rag_documents`.
+- SHA-256 checksum is unique when supplied, allowing the API layer to detect duplicate uploads.
+- Document lifecycle states: `uploaded`, `queued`, `processing`, `indexed`, `failed`, and `deleting`.
+- Row-level security is enabled. The migration grants metadata access only to the server-side `service_role`; no browser-facing `anon` or `authenticated` policies are created.
+- The Storage bucket remains private. Browser clients must not receive the Supabase service-role key.
+
+### Apply the migration
+Review and apply `migrations/002_document_storage.sql` to the intended Supabase project using the project's migration workflow. This repository migration is not automatically executed by deployment, and creating it in GitHub does not change the live database.
+
+### Protected document API
+
+The API now exposes the following routes under `/api/documents`:
+- `POST /session` and `DELETE /session` — authenticate with `DOCUMENTS_ADMIN_KEY`; the API sets an HttpOnly, SameSite=Strict, eight-hour session cookie.
+- `GET /api/documents` — list metadata (up to 100 records per page).
+- `POST /api/documents/upload-url` — validate metadata and issue a short-lived signed upload URL. File bytes go directly from the browser to the private Storage bucket, avoiding the FastAPI request-body limit.
+- `POST /api/documents` — verify the stored object and register its metadata.
+- `DELETE /api/documents/{id}` — remove the private Storage object and metadata row.
+
+Configure these server-only Vercel environment variables before enabling the API:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY` (never expose as a `NEXT_PUBLIC_*` variable)
+- `DOCUMENTS_ADMIN_KEY` (use a high-entropy random secret; never commit it)
+
+The browser should call the API on the same Vercel origin so the HttpOnly session cookie is sent automatically. The service-role key is used only by the FastAPI server. Signed upload URLs expire after two hours. The upload completion endpoint validates the stored object size before inserting the metadata row.
+
+This feature is an API foundation; the admin document-library UI and background ingestion/re-index worker are separate follow-up work.
+
+
+### API tests
+`tests/test_documents_api.py` covers unauthenticated access, successful session-cookie issuance, invalid admin credentials, and session expiry/signature validation. Run the focused tests with:
+
+```bash
+pytest -q tests/test_documents_api.py
+```
+
+The API is not yet enabled in production: apply the SQL migration and configure the three server-only Vercel environment variables above before use. The signed upload URL flow and live Supabase integration still require end-to-end verification against the target project.
