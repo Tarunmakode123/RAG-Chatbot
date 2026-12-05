@@ -83,3 +83,104 @@ input {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+
+/* Analytics dashboard: compact phone layout without sacrificing dense data. */
+.analytics-nav {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.analytics-nav::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .analytics-content {
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+    padding-top: 0.875rem;
+    padding-bottom: 5.5rem;
+    gap: 0.875rem;
+  }
+
+  .analytics-content > div,
+  .analytics-content > section {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .analytics-content h2 {
+    font-size: 1.125rem;
+    line-height: 1.4;
+  }
+
+  .analytics-content h3 {
+    overflow-wrap: anywhere;
+  }
+
+  .analytics-content .rounded-2xl {
+    border-radius: 1rem;
+  }
+
+  .analytics-content .p-5 {
+    padding: 0.875rem;
+  }
+
+  .analytics-content .p-6 {
+    padding: 1rem;
+  }
+
+  .analytics-content .p-8 {
+    padding: 1.25rem;
+  }
+
+  .analytics-content .overflow-x-auto {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .analytics-content table {
+    width: max-content;
+    min-width: 100%;
+    white-space: nowrap;
+  }
+
+  .analytics-content input,
+  .analytics-content select,
+  .analytics-content button {
+    min-height: 2.5rem;
+  }
+
+  .analytics-content input,
+  .analytics-content select {
+    max-width: 100%;
+  }
+
+  .analytics-content .grid-cols-2 {
+    min-width: 0;
+  }
+
+  .analytics-content .font-mono {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 380px) {
+  .analytics-content {
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+  }
+
+  .analytics-content .grid-cols-2 {
+    gap: 0.5rem;
+  }
+
+  .analytics-nav a {
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+    font-size: 0.6875rem;
+  }
+}
