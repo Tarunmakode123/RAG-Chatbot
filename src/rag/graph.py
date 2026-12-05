@@ -38,6 +38,7 @@ from src.rag.pricing import calculate_api_call_cost
 from src.rag.retriever import (
     PineconeRetriever,
     embed_query_with_usage,
+    hybrid_rerank,
     load_cached_retriever,
     prune_and_balance_contexts,
 )
@@ -542,12 +543,15 @@ def build_rag_graph(
 
         retrieval_started = time.perf_counter()
         contexts = active_retriever.query_by_vector(query_vec, top_k=cfg.top_k)
+        if cfg.enable_hybrid_rerank:
+            contexts = hybrid_rerank(retrieval_query, contexts)
         vector_search_latency_ms = round((time.perf_counter() - retrieval_started) * 1000.0, 2)
         _record_active_telemetry(vector_search_latency_ms=vector_search_latency_ms)
         _attach_span_metadata(
             {
                 "embed_model": embed_model,
                 "top_k": cfg.top_k,
+                "hybrid_rerank_enabled": cfg.enable_hybrid_rerank,
                 **raw_embed_usage,
                 "chunk_ids": [c.chunk_id for c in contexts],
                 "scores": [round(c.score, 4) for c in contexts],
