@@ -159,6 +159,77 @@ def flush_langsmith(client: Any | None = None) -> None:
         pass
 
 
+@lru_cache(maxsize=32)
+def _cached_langsmith_project_id(api_key: str, project_name: str) -> str:
+    """Resolve and cache the LangSmith project UUID for a project name."""
+    client = _cached_langsmith_client(api_key)
+    project = client.read_project(project_name=project_name)
+    project_id = str(getattr(project, "id", "") or "")
+    if not project_id:
+        raise RuntimeError(f"LangSmith project {project_name!r} did not return an ID.")
+    return project_id
+
+
+def get_langsmith_project_id(settings: Settings | None = None) -> str | None:
+    """Resolve the configured LangSmith project UUID (session_id) without exposing secrets."""
+    cfg = settings or get_settings()
+    if not cfg.langsmith_api_key or not cfg.langsmith_project.strip():
+        return None
+    return _cached_langsmith_project_id(cfg.langsmith_api_key, cfg.langsmith_project.strip())
+
+
+def create_langsmith_run_feedback(
+    *,
+    run_id: str,
+    key: str,
+    score: int | float,
+    comment: str | None = None,
+    settings: Settings | None = None,
+    session_id: str | None = None,
+    start_time: Any | None = None,
+) -> bool:
+    """Create run-level LangSmith feedback using the owning project's required session UUID."""
+    client = get_langsmith_client(settings)
+    if client is None:
+        log_event("langsmith_feedback_skipped", run_id=run_id, key=key, reason="client_unavailable")
+        return False
+
+    try:
+        project_id = session_id or get_langsmith_project_id(settings)
+        if not project_id:
+            log_event("langsmith_feedback_failed", run_id=run_id, key=key, reason="project_id_unavailable")
+            return False
+
+        clean_comment = redact_pii_in_data(comment) if comment else None
+        feedback = {
+            "run_id": run_id,
+            "session_id": project_id,
+            "key": key,
+            "score": score,
+            "comment": clean_comment,
+        }
+        if start_time is not None:
+            feedback["start_time"] = start_time
+        created = client.create_feedback(**feedback)
+        feedback_id = str(getattr(created, "id", "") or "")
+        flush_langsmith(client)
+        log_event(
+            "langsmith_feedback_submitted",
+            run_id=run_id,
+            key=key,
+            feedback_id=feedback_id or None,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - telemetry failures must not crash user requests
+        log_event(
+            "langsmith_feedback_failed",
+            run_id=run_id,
+            key=key,
+            error_type=type(exc).__name__,
+        )
+        return False
+
+
 def submit_langsmith_feedback(
     *,
     run_id: str,
@@ -167,16 +238,10 @@ def submit_langsmith_feedback(
     settings: Settings | None = None,
 ) -> bool:
     """Attach thumbs-up/down feedback (1/0) to a LangSmith run."""
-    client = get_langsmith_client(settings)
-    if client is None:
-        return False
-
-    clean_comment = redact_pii_in_data(comment) if comment else None
-    client.create_feedback(
+    return create_langsmith_run_feedback(
         run_id=run_id,
         key="user_thumbs",
         score=score,
-        comment=clean_comment,
+        comment=comment,
+        settings=settings,
     )
-    flush_langsmith(client)
-    return True

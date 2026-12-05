@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     context_score_gap: float = Field(default=0.08, alias="CONTEXT_SCORE_GAP", ge=0.01, le=1.0)
     max_context_chars: int = Field(default=1600, alias="MAX_CONTEXT_CHARS", ge=400, le=8000)
     similarity_threshold: float = Field(default=0.62, alias="SIMILARITY_THRESHOLD", ge=0.0, le=1.0)
+    enable_hybrid_rerank: bool = Field(default=True, alias="ENABLE_HYBRID_RERANK")
     docs_dir: Path = Field(default=Path("data/docs"), alias="DOCS_DIR")
 
     # Token quotas & semantic caching

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from eval.fast_eval import retrieval_metrics
 from eval.metrics import (
     EvalCache,
     check_thresholds,
@@ -109,3 +110,32 @@ def test_compute_trace_summary() -> None:
     assert summary["guardrail_block_rate"] == 0.5
     assert summary["total_tokens"] == 120
     assert summary["latency_p50_ms"] == 300.0
+
+
+def test_retrieval_metrics_deduplicate_source_pages_and_bound_ndcg() -> None:
+    retrieved = [
+        RetrievedChunk(chunk_id="a1", source_file="HR.pdf", page=1, text="first chunk", score=0.99),
+        RetrievedChunk(chunk_id="a2", source_file="HR.pdf", page=1, text="duplicate page chunk", score=0.98),
+        RetrievedChunk(chunk_id="b1", source_file="IT.pdf", page=4, text="relevant second page", score=0.97),
+        RetrievedChunk(chunk_id="c1", source_file="Other.pdf", page=2, text="irrelevant page", score=0.96),
+    ]
+    scores = retrieval_metrics(retrieved, [("hr.pdf", 1), ("it.pdf", 4)], k=3)
+
+    assert scores["hit_at_k"] == 1.0
+    assert scores["recall_at_k"] == 1.0
+    assert scores["precision_at_k"] == round(2 / 3, 4)
+    assert scores["mrr"] == 1.0
+    assert 0.0 <= scores["ndcg_at_k"] <= 1.0
+
+
+def test_retrieval_metrics_returns_zero_when_no_expected_page_is_retrieved() -> None:
+    retrieved = [
+        RetrievedChunk(chunk_id="a1", source_file="Other.pdf", page=1, text="irrelevant", score=0.9),
+    ]
+    scores = retrieval_metrics(retrieved, [("hr.pdf", 1)], k=3)
+
+    assert scores["hit_at_k"] == 0.0
+    assert scores["recall_at_k"] == 0.0
+    assert scores["precision_at_k"] == 0.0
+    assert scores["mrr"] == 0.0
+    assert scores["ndcg_at_k"] == 0.0
