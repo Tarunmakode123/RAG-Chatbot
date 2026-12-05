@@ -150,7 +150,8 @@ export default function AnalyticsOverviewPage() {
             </Link>
           </div>
 
-          <div className="mt-3 overflow-x-auto">
+          <div className="mobile-table-scroll-hint sm:hidden" aria-label="Table can be scrolled horizontally"><span aria-hidden="true">↔</span><span>Swipe left or right to view all columns</span></div>
+        <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800">
@@ -263,6 +264,7 @@ export default function AnalyticsOverviewPage() {
           </button>
         </div>
 
+        <div className="mobile-table-scroll-hint sm:hidden" aria-label="Table can be scrolled horizontally"><span aria-hidden="true">↔</span><span>Swipe left or right to view all columns</span></div>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
