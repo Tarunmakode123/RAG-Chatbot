@@ -301,7 +301,7 @@ export function ChatWidget({
           role="dialog"
           aria-label="Brightwave Help Assistant Chat"
           data-testid="chat-panel"
-          className="fixed inset-0 z-50 flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-white/10 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[min(560px,calc(100dvh-2.5rem))] sm:w-[min(385px,calc(100vw-2rem))] sm:rounded-2xl"
+          className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] right-3 z-50 flex h-[min(70dvh,560px)] min-h-[320px] w-[calc(100vw-1.5rem)] max-w-[385px] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-white/10 sm:bottom-5 sm:right-5 sm:h-[min(560px,calc(100dvh-2.5rem))] sm:w-[min(385px,calc(100vw-2rem))]"
         >
           {/* Header */}
           <header className="flex items-start justify-between gap-2 border-b border-slate-800 bg-gradient-to-r from-slate-950 via-slate-900 to-teal-950 px-4 py-3.5 text-white sm:rounded-t-2xl">
