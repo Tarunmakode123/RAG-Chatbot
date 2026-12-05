@@ -9,6 +9,7 @@ import {
   DatabaseZap,
   ExternalLink,
   Gauge,
+  GitCompareArrows,
   LayoutDashboard,
   Moon,
   RefreshCw,
@@ -26,6 +27,7 @@ const NAV_ITEMS = [
   { href: "/analytics/tokens", label: "Token & Cost", icon: Coins },
   { href: "/analytics/performance", label: "Performance", icon: Gauge },
   { href: "/analytics/rag", label: "RAG Pipeline", icon: DatabaseZap },
+  { href: "/analytics/evaluations", label: "Evaluation Comparison", icon: GitCompareArrows },
   { href: "/analytics/safety", label: "Quality & Safety", icon: ShieldCheck },
   { href: "/analytics/users", label: "Admin & Users", icon: Users },
 ];
