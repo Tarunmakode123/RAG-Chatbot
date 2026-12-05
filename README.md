@@ -203,7 +203,7 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
 
 ## Document Management Foundation (Phase 1)
 
-The document-management work is being delivered in isolated feature branches. The first feature, `feat/document-storage-schema`, establishes the private storage and metadata foundation; it does not yet add upload endpoints or a document-library page.
+The document-management foundation and protected API are implemented in the isolated feature branch `feat/document-storage-schema`. The admin document-library UI and background ingestion/re-index worker remain follow-up work.
 
 ### Storage design
 - Supabase Storage bucket: `rag-documents` (**private**, never public).
@@ -235,3 +235,13 @@ Configure these server-only Vercel environment variables before enabling the API
 The browser should call the API on the same Vercel origin so the HttpOnly session cookie is sent automatically. The service-role key is used only by the FastAPI server. Signed upload URLs expire after two hours. The upload completion endpoint validates the stored object size before inserting the metadata row.
 
 This feature is an API foundation; the admin document-library UI and background ingestion/re-index worker are separate follow-up work.
+
+
+### API tests
+`tests/test_documents_api.py` covers unauthenticated access, successful session-cookie issuance, invalid admin credentials, and session expiry/signature validation. Run the focused tests with:
+
+```bash
+pytest -q tests/test_documents_api.py
+```
+
+The API is not yet enabled in production: apply the SQL migration and configure the three server-only Vercel environment variables above before use. The signed upload URL flow and live Supabase integration still require end-to-end verification against the target project.
