@@ -356,3 +356,34 @@ input {
     padding-right: 0.625rem;
   }
 }
+
+
+/* Clear horizontal-scroll affordance for dense analytics tables on phones. */
+.mobile-table-scroll-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0.25rem 0 0.45rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.72);
+  font-size: 0.65rem;
+  line-height: 1rem;
+  letter-spacing: 0.01em;
+}
+
+.mobile-table-scroll-hint span:first-child {
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+@media (min-width: 641px) {
+  .mobile-table-scroll-hint {
+    display: none;
+  }
+}
