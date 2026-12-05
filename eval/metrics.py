@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -116,8 +117,8 @@ def measure_with_retry(
     *,
     cache: EvalCache | None = None,
     cache_key: str | None = None,
-    max_retries: int = 4,
-    sleep_between_calls: float = 1.5,
+    max_retries: int = 5,
+    sleep_between_calls: float = 4.2,
 ) -> tuple[float, bool, str]:
     """Measure one DeepEval metric with caching and exponential backoff for free-tier limits."""
     if cache is not None and cache_key is not None:
@@ -140,7 +141,15 @@ def measure_with_retry(
         except Exception as exc:  # noqa: BLE001 - retry Gemini rate limits/transient faults
             last_err = exc
             if attempt < max_retries - 1:
-                time.sleep(min(30, 2 ** (attempt + 1)))
+                # Honor Gemini's server-directed delay for 429 quota responses.
+                message = str(exc)
+                retry_match = re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", message, re.IGNORECASE)
+                if retry_match:
+                    retry_delay = float(retry_match.group(1)) + 2.0
+                else:
+                    retry_match = re.search(r"retryDelay.*?([0-9]+)s", message)
+                    retry_delay = float(retry_match.group(1)) + 2.0 if retry_match else 2 ** (attempt + 1)
+                time.sleep(max(4.2, retry_delay))
 
     raise RuntimeError(f"DeepEval metric measurement failed after retries: {last_err}")
 
