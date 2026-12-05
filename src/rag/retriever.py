@@ -50,12 +50,16 @@ def embed_query_with_usage(
     client: genai.Client | None = None,
 ) -> tuple[list[float], dict[str, Any]]:
     """Embed a query and return both its vector and Gemini embedding token/call usage."""
+    from google.genai import types
+
     if client is None:
         from google import genai as google_genai
 
-        client = google_genai.Client(api_key=api_key)
-
-    from google.genai import types
+        # Bound stalled Gemini embedding requests instead of letting CI hang until job timeout.
+        client = google_genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=45_000),
+        )
 
     models_api = client.models
     can_count = callable(getattr(models_api, "count_tokens", None))
