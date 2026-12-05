@@ -121,23 +121,31 @@ def build_gemini_judge(settings: Settings | None = None) -> Any:
     )
 
 
+class DailyQuotaExceeded(RuntimeError):
+    """Raised when Gemini's daily request quota is exhausted."""
+
+
 def measure_with_retry(
     metric: Any,
     test_case: Any,
     *,
     cache: EvalCache | None = None,
     cache_key: str | None = None,
-    max_retries: int = 5,
-    sleep_between_calls: float = 4.2,
+    max_retries: int = 4,
+    sleep_between_calls: float = 8.0,
 ) -> tuple[float, bool, str]:
-    """Measure one DeepEval metric with caching and exponential backoff for free-tier limits."""
+    """Measure one DeepEval metric with caching, RPM pacing, and explicit 429 handling.
+
+    max_retries is the number of retries after the initial attempt. Daily quota
+    exhaustion is terminal; per-minute rate limits use 20/40/60/80 second backoff.
+    """
     if cache is not None and cache_key is not None:
         cached = cache.get(cache_key)
         if cached is not None:
             return float(cached["score"]), bool(cached["passed"]), str(cached.get("reason", ""))
 
     last_err: Exception | None = None
-    for attempt in range(max_retries):
+    for attempt in range(max_retries + 1):
         try:
             started = time.monotonic()
             metric.measure(test_case)
@@ -150,22 +158,44 @@ def measure_with_retry(
             if sleep_between_calls > 0:
                 time.sleep(sleep_between_calls)
             return score, passed, reason
-        except Exception as exc:  # noqa: BLE001 - retry Gemini rate limits/transient faults
+        except Exception as exc:  # noqa: BLE001 - classify provider errors for safe retry behavior
             last_err = exc
-            print(f"[DeepEval] {type(metric).__name__} attempt {attempt + 1}/{max_retries} failed: {type(exc).__name__}: {exc}", flush=True)
-            if attempt < max_retries - 1:
-                # Honor Gemini's server-directed delay for 429 quota responses.
-                message = str(exc)
-                retry_match = re.search(r"retry in ([0-9]+(?:\.[0-9]+)?)s", message, re.IGNORECASE)
-                if retry_match:
-                    retry_delay = float(retry_match.group(1)) + 2.0
-                else:
-                    retry_match = re.search(r"retryDelay.*?([0-9]+)s", message)
-                    retry_delay = float(retry_match.group(1)) + 2.0 if retry_match else 2 ** (attempt + 1)
-                time.sleep(max(4.2, retry_delay))
+            message = str(exc)
+            is_429 = (
+                "429" in message
+                or "RESOURCE_EXHAUSTED" in message.upper()
+            )
+            if not is_429:
+                raise
 
-    raise RuntimeError(f"DeepEval metric measurement failed after retries: {last_err}")
+            is_daily_quota = bool(
+                re.search(
+                    r"PerDay|daily|per[- ]day|requests per day|per day",
+                    message,
+                    re.IGNORECASE,
+                )
+            )
+            if is_daily_quota:
+                raise DailyQuotaExceeded(
+                    "Gemini daily request quota (RPD) is exhausted. "
+                    "Evaluation stopped; completed results have been checkpointed. "
+                    "Wait for the quota reset or use a project/model with available daily quota."
+                ) from exc
 
+            if attempt >= max_retries:
+                break
+
+            backoff_seconds = 20.0 * (attempt + 1)
+            print(
+                f"[DeepEval] {type(metric).__name__} hit a per-minute rate limit "
+                f"(429); retry {attempt + 1}/{max_retries} in {backoff_seconds:.0f}s",
+                flush=True,
+            )
+            time.sleep(backoff_seconds)
+
+    raise RuntimeError(
+        f"DeepEval metric measurement failed after {max_retries} rate-limit retries: {last_err}"
+    )
 
 def create_rag_metrics(judge: Any, thresholds: dict[str, float] | None = None) -> dict[str, Any]:
     """Instantiate the five standard DeepEval RAG metrics backed by GeminiModel."""
@@ -182,27 +212,27 @@ def create_rag_metrics(judge: Any, thresholds: dict[str, float] | None = None) -
         "contextual_recall": ContextualRecallMetric(
             threshold=t.get("contextual_recall", 0.70),
             model=judge,
-            include_reason=True,
+            include_reason=False,
         ),
         "contextual_precision": ContextualPrecisionMetric(
             threshold=t.get("contextual_precision", 0.70),
             model=judge,
-            include_reason=True,
+            include_reason=False,
         ),
         "contextual_relevancy": ContextualRelevancyMetric(
             threshold=t.get("contextual_relevancy", 0.65),
             model=judge,
-            include_reason=True,
+            include_reason=False,
         ),
         "faithfulness": FaithfulnessMetric(
             threshold=t.get("faithfulness", 0.80),
             model=judge,
-            include_reason=True,
+            include_reason=False,
         ),
         "answer_relevancy": AnswerRelevancyMetric(
             threshold=t.get("answer_relevancy", 0.75),
             model=judge,
-            include_reason=True,
+            include_reason=False,
         ),
     }
 
