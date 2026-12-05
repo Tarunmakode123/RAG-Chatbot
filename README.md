@@ -1,5 +1,7 @@
 # Brightwave Help Assistant
 
+[![CI](https://github.com/Tarunmakode123/RAG-Chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/Tarunmakode123/RAG-Chatbot/actions/workflows/ci.yml)
+
 A production-style, policy-grounded Retrieval-Augmented Generation (RAG) chatbot for the fictional company **Brightwave Technologies Pvt. Ltd.** Employees can ask HR and IT/Security policy questions through a floating chat widget on the Help Portal. Every answer is grounded strictly in two internal PDF handbooks, cites the exact source file and page number, and refuses safely when a question is out of scope, unanswerable, or adversarial.
 
 > **Disclaimer:** All company policies and documents used by this demo are fictional (`Demo using fictional company documents`).
@@ -59,10 +61,22 @@ flowchart LR
    - PII (Aadhaar-like 12-digit IDs, PAN, Indian phone numbers, emails) is redacted **before** calling any LLM, logging JSON, or creating LangSmith spans.
    - LangSmith `Client` is additionally configured with `anonymizer`, `hide_inputs`, and `hide_outputs` hooks, and `flush()` + `wait_for_all_tracers()` run in a `finally:` block so serverless functions never drop traces.
 6. **Offline vs. Online Evaluation**
-   - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge and fails builds if `eval/thresholds.json` gates regress.
+   - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge. The required CI gate fails explicitly if Gemini/Pinecone configuration is missing; it never reports a green build after silently skipping evaluation. DeepEval calls are paced and honor Gemini's server-provided retry delay for transient 429 quota responses.
    - **Online evaluation** (`scripts/online_eval.py`, `.github/workflows/online_eval.yml`) monitors live production traces in LangSmith (latency p50/p95, error rate, guardrail block rate, token usage, user thumbs feedback) and runs scheduled **reference-free** DeepEval checks (`Faithfulness`, `Answer Relevancy`) on sampled traces because production queries have no ground-truth `expected_answer`.
 
 ---
+
+## Docker
+
+Run the FastAPI service and Next.js portal together:
+
+```bash
+cp .env.example .env
+# Add Gemini and Pinecone credentials to .env
+docker compose up --build
+```
+
+Open `http://localhost:3000` for the portal and `http://localhost:8000/api/health` for the API health endpoint. The web container proxies `/api/*` requests to the API service over the Compose network. Keep `.env` private and out of version control.
 
 ## Setup & Local Development
 
@@ -87,7 +101,7 @@ Place your fictional policy PDFs and golden dataset in:
 pip install -r requirements-dev.txt
 python scripts/ingest.py --clear-namespace
 # Optional: upsert comparison namespaces (chunk-400, chunk-800, chunk-1200)
-python scripts/ingest.py --chunk-sizes 400 800 1200 --clear-namespace
+python scripts/ingest.py --chunk-sizes 400 800 1200 --namespace-prefix eval-2026-12 --clear-namespace
 ```
 
 ### 4. Run Tests & Lint
@@ -113,7 +127,7 @@ Open `http://localhost:3000`. Next.js development rewrites proxy `/api/*` reques
 ### 6. Run Evaluations
 ```powershell
 # Component retrieval & generation + chunk experiment
-python eval/component_eval.py --chunk-experiment 400 800 1200
+python eval/component_eval.py --chunk-experiment 400 800 1200 --namespace-prefix eval-2026-12 --output data/benchmarks/chunk-comparison.json
 python eval/component_eval.py
 
 # End-to-end LangGraph evaluation (writes eval/results.md)
