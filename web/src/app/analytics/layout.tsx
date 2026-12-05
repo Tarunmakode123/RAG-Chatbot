@@ -52,8 +52,8 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Slim Top Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex w-full max-w-6xl flex-col items-stretch gap-3 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-stretch gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Link
               href="/"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -161,7 +161,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
         {/* Dedicated Page Navigation Bar */}
         <nav
           aria-label="Analytics sections"
-          className="mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto border-t border-slate-100 px-3 py-2 sm:px-6 dark:border-slate-800/80"
+          className="analytics-nav mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto border-t border-slate-100 px-3 py-2 sm:px-6 dark:border-slate-800/80"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -187,7 +187,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
         </nav>
       </header>
 
-      <main className="portal-grid-bg mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-4 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-6">
+      <main className="analytics-content portal-grid-bg mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-4 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-6">
         {errorMsg && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
             {errorMsg}
