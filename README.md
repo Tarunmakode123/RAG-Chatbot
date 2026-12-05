@@ -218,4 +218,20 @@ The document-management work is being delivered in isolated feature branches. Th
 ### Apply the migration
 Review and apply `migrations/002_document_storage.sql` to the intended Supabase project using the project's migration workflow. This repository migration is not automatically executed by deployment, and creating it in GitHub does not change the live database.
 
-The next feature branch, `feat/document-management-api`, will add the protected server API that uses the server-only Supabase service-role credentials.
+### Protected document API
+
+The API now exposes the following routes under `/api/documents`:
+- `POST /session` and `DELETE /session` — authenticate with `DOCUMENTS_ADMIN_KEY`; the API sets an HttpOnly, SameSite=Strict, eight-hour session cookie.
+- `GET /api/documents` — list metadata (up to 100 records per page).
+- `POST /api/documents/upload-url` — validate metadata and issue a short-lived signed upload URL. File bytes go directly from the browser to the private Storage bucket, avoiding the FastAPI request-body limit.
+- `POST /api/documents` — verify the stored object and register its metadata.
+- `DELETE /api/documents/{id}` — remove the private Storage object and metadata row.
+
+Configure these server-only Vercel environment variables before enabling the API:
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY` (never expose as a `NEXT_PUBLIC_*` variable)
+- `DOCUMENTS_ADMIN_KEY` (use a high-entropy random secret; never commit it)
+
+The browser should call the API on the same Vercel origin so the HttpOnly session cookie is sent automatically. The service-role key is used only by the FastAPI server. Signed upload URLs expire after two hours. The upload completion endpoint validates the stored object size before inserting the metadata row.
+
+This feature is an API foundation; the admin document-library UI and background ingestion/re-index worker are separate follow-up work.
