@@ -224,3 +224,6 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
    We instantiate DeepEval's native `GeminiModel` reading `GEMINI_MODEL` and `GOOGLE_API_KEY` from environment variables, throttle requests, retry with exponential backoff, cache judged results by input/context hash in `eval/.cache/eval_cache.json`, and use `--subset` for fast CI gating.
 8. **What is the difference between your offline and online evaluation pipelines?**
    Offline evaluation compares the system against `eval/golden_dataset.json` (using both reference-based metrics like `ContextualRecall` / `Policy Correctness` and `Safe Refusal`) on every PR/push. Online evaluation samples real production traces from LangSmith on a daily schedule and scores them with reference-free metrics (`Faithfulness` and `Answer Relevancy`) alongside user thumbs feedback.
+
+
+The Markdown evaluation report also accepts legacy failed-case records that do not include an explicit case ID; new detailed records include stable IDs.
