@@ -35,6 +35,7 @@ def write_results_markdown(
     thresholds: dict[str, float],
     failed_cases: list[dict[str, Any]],
     total_items: int,
+    case_results: list[dict[str, Any]],
 ) -> None:
     """Write computed evaluation metrics and failed cases to eval/results.md."""
     lines = [
@@ -53,16 +54,37 @@ def write_results_markdown(
         status_str = "PASS" if thresh is None or score >= thresh else "FAIL"
         lines.append(f"| `{metric_name}` | {score:.3f} | {thresh_str} | {status_str} |")
 
-    lines.extend(["", "## Failed Cases", ""])
+    lines.extend(["", "## Per-question diagnostics", ""])
+    for case in case_results:
+        lines.extend([
+            f"### {case['id']} — [{case['category']}] {case['question']}",
+            "",
+            f"**Answer:** {case['actual_output']}",
+            "",
+            "| Metric | Score | Threshold | Status | Judge reason |",
+            "| --- | ---: | ---: | --- | --- |",
+        ])
+        for name, detail in case["metrics"].items():
+            threshold = detail.get("threshold")
+            threshold_text = f"{threshold:.2f}" if threshold is not None else "—"
+            status = "PASS" if detail["passed"] else "FAIL"
+            reason = str(detail.get("reason", "")).replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| `{name}` | {detail['score']:.4f} | {threshold_text} | {status} | {reason} |")
+        lines.extend(["", "**Retrieved context:**", ""])
+        lines.extend([f"- {str(context).replace(chr(10), ' ')}" for context in case["retrieval_context"]] or ["- *(No context retrieved)*"])
+        lines.append("")
+
+    lines.extend(["## Failed metric evaluations", ""])
     if not failed_cases:
-        lines.append("No failed cases in this run.")
+        lines.append("No failed metric evaluations in this run.")
     else:
         for case in failed_cases:
             lines.append(
-                f"- **[{case['category']}]** `{case['question']}` — failed `{case['metric']}` "
-                f"(score={case['score']:.2f}): {case['reason']}"
+                f"- **{case['id']} [{case['category']}]** `{case['metric']}` "
+                f"(score={case['score']:.4f}): {case['reason']}"
             )
     lines.append("")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -197,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             thresholds=thresholds,
             failed_cases=failed_cases,
             total_items=len(items),
+            case_results=case_results,
         )
 
     summary = {
