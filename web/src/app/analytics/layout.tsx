@@ -52,8 +52,8 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Slim Top Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="analytics-header-inner mx-auto flex w-full max-w-6xl flex-col items-stretch gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-6 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Link
               href="/"
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -65,7 +65,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
               <BrightwaveLogo size="sm" />
               <div>
                 <div className="flex items-center gap-2">
-                  <h1 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
                     Brightwave Observability
                   </h1>
                 <span
@@ -93,12 +93,12 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="analytics-toolbar grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
             <a
               href={langsmithUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className="inline-flex min-w-0 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-[11px] sm:px-2.5 sm:py-1.5 sm:text-xs font-semibold text-slate-700 transition hover:border-teal-500 hover:text-teal-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               <span>LangSmith</span>
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -118,7 +118,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
               value={hours}
               onChange={(e) => setHours(Number(e.target.value))}
               aria-label="Time window"
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className="w-full min-w-0 rounded-xl border border-slate-200 bg-white px-2 py-2 text-[11px] sm:w-auto sm:px-2.5 sm:py-1.5 sm:text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               <option value={1}>Last 1 hour</option>
               <option value={24}>Last 24 hours</option>
@@ -129,7 +129,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setAutoSync((v) => !v)}
-              className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+              className={`w-full rounded-xl border px-2 py-2 text-[11px] sm:w-auto sm:px-2.5 sm:py-1.5 sm:text-xs font-semibold transition ${
                 autoSync
                   ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
                   : "border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
@@ -141,7 +141,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => void fetchMetrics(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-[11px] sm:w-auto sm:px-3 sm:py-1.5 sm:text-xs font-semibold text-white transition hover:bg-teal-800 dark:bg-teal-500 dark:text-slate-950"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               <span>Sync</span>
@@ -151,7 +151,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={toggleTheme}
               aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
-              className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-700 transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className="flex w-full items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-slate-700 sm:w-auto sm:p-1.5 transition hover:border-teal-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -161,7 +161,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
         {/* Dedicated Page Navigation Bar */}
         <nav
           aria-label="Analytics sections"
-          className="mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto border-t border-slate-100 px-4 py-2 sm:px-6 dark:border-slate-800/80"
+          className="analytics-nav mx-auto flex max-w-6xl items-center gap-1.5 border-t border-slate-100 px-3 py-2 sm:px-6 dark:border-slate-800/80"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -187,7 +187,7 @@ function AnalyticsShell({ children }: { children: React.ReactNode }) {
         </nav>
       </header>
 
-      <main className="portal-grid-bg mx-auto w-full max-w-6xl flex-1 space-y-6 px-4 py-6 sm:px-6">
+      <main className="analytics-content portal-grid-bg mx-auto w-full max-w-6xl min-w-0 flex-1 space-y-4 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-6">
         {errorMsg && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
             {errorMsg}

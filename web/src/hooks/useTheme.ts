@@ -5,14 +5,13 @@ import { useEffect, useState } from "react";
 const THEME_STORAGE_KEY = "brightwave_theme";
 
 export function useTheme(): [boolean, () => void] {
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(true);
 
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      const isDark =
-        saved === "dark" ||
-        (saved === null && document.documentElement.classList.contains("dark"));
+      // Dark is the default; an explicit saved preference always wins.
+      const isDark = saved !== "light";
       setDarkMode(isDark);
       document.documentElement.classList.toggle("dark", isDark);
     } catch {
