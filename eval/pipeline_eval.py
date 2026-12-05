@@ -171,7 +171,40 @@ def main(argv: list[str] | None = None) -> int:
         expected_answer = item.get("expected_answer") or item.get("expected_behavior") or ""
         print(f"[Run 02] Case {item_index}/{total_items} ({item.get('id', 'unknown')}): running RAG pipeline", flush=True)
         pipeline_started = time.monotonic()
-        res = run_pipeline(question, settings=settings)
+        case_id = str(item.get("id") or f"item-{item_index}")
+        try:
+            res = run_pipeline(question, settings=settings)
+        except Exception as exc:  # noqa: BLE001 - one provider failure must not abort remaining dataset cases
+            reason = f"RAG pipeline failed: {type(exc).__name__}: {str(exc)[:500]}"
+            print(
+                f"[Run 02] Case {case_id} pipeline failed after {time.monotonic() - pipeline_started:.1f}s: {reason}",
+                file=sys.stderr,
+                flush=True,
+            )
+            case_results.append({
+                "id": case_id,
+                "category": category,
+                "question": question,
+                "expected_output": expected_answer,
+                "actual_output": None,
+                "retrieval_context": [],
+                "sources": [],
+                "metrics": {},
+                "pipeline_error": reason,
+            })
+            evaluation_errors.append(f"{case_id}:pipeline")
+            failed_cases.append({
+                "id": case_id,
+                "category": category,
+                "question": question,
+                "metric": "pipeline",
+                "score": 0.0,
+                "reason": reason,
+                "evaluation_error": True,
+            })
+            persist_checkpoint()
+            print(f"[Run 02] Case {item_index}/{total_items} skipped after pipeline error", flush=True)
+            continue
         print(f"[Run 02] Case {item_index}/{total_items}: RAG pipeline completed in {time.monotonic() - pipeline_started:.1f}s; {len(res.sources)} sources", flush=True)
 
         retrieval_texts = [f"[{s.file} p.{s.page}] {s.snippet}" for s in res.sources]
