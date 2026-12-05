@@ -255,8 +255,8 @@ def main(argv: list[str] | None = None) -> int:
                     test_case,
                     cache=cache,
                     cache_key=cache_key,
-                    max_retries=1,
-                    sleep_between_calls=0.0,
+                    max_retries=4,
+                    sleep_between_calls=8.0,
                 )
             except Exception as exc:  # noqa: BLE001 - preserve completed scores on provider failures
                 is_daily_quota = isinstance(exc, DailyQuotaExceeded)
