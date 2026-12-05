@@ -66,6 +66,19 @@ flowchart LR
 
 ---
 
+## Detailed RAG Evaluation Reports
+
+The end-to-end evaluator can save aggregate metrics plus per-question diagnostics, including the generated answer, retrieved source snippets, each metric score, threshold, pass/fail status, judge reason, cache status, and run configuration metadata:
+
+```bash
+python eval/pipeline_eval.py --subset 6 \
+  --write-results \
+  --results-md evaluation-artifacts/results.md \
+  --results-json evaluation-artifacts/results.json
+```
+
+GitHub Actions runs the same command for the six-item CI subset and uploads the Markdown and JSON reports as a run-specific artifact (including when metric thresholds fail). Download the artifact from the workflow run's **Artifacts** section. The CI subset is not a substitute for the full 41-case evaluation.
+
 ## Docker
 
 Run the FastAPI service and Next.js portal together:
