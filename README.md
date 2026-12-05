@@ -236,7 +236,7 @@ CI runs on pull requests for feature branches and on pushes to `main`. This avoi
 
 Pull-request CI runs `eval/fast_eval.py --subset 10`. It evaluates retrieval against expected source file/page labels using Hit@K, Recall@K, Precision@K, MRR and NDCG@K. It does **not** call a Gemini LLM judge or generate chatbot answers. It does call Gemini's embedding API once per answerable question and queries Pinecone, so embedding API access and Pinecone credentials are still required.
 
-The report is uploaded as a GitHub Actions artifact. It records each question's expected sources, retrieved sources, ranking scores, aggregate metrics and limitations.
+The report is uploaded as a GitHub Actions artifact. It records each question's expected sources, retrieved sources, ranking scores, aggregate metrics and limitations. Ranking uses unique `(source_file, page)` pairs, so repeated chunks from one page count once. Precision@K uses K as its denominator, and NDCG@K is normalized against the ideal ranking (0 to 1).
 
 Run locally:
 
