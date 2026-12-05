@@ -13,6 +13,7 @@ from typing import Any
 # DeepEval's provider calls must be bounded: a stalled Gemini judge must never
 # hold an evaluation open indefinitely. Respect explicit deployment overrides.
 os.environ.setdefault("DEEPEVAL_DISABLE_TIMEOUTS", "0")
+os.environ.setdefault("DEEPEVAL_RETRY_CAP_SECONDS", "0")
 os.environ.setdefault("DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE", "45")
 os.environ.setdefault("DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE", "60")
 os.environ.setdefault("DEEPEVAL_TASK_GATHER_BUFFER_SECONDS_OVERRIDE", "10")
