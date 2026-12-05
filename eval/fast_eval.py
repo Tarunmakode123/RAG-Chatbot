@@ -14,9 +14,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from eval.metrics import load_golden_dataset, normalize_expected_sources
-from src.rag.config import get_settings
-from src.rag.retriever import PineconeRetriever
+from eval.metrics import load_golden_dataset, normalize_expected_sources  # noqa: E402
+from src.rag.config import get_settings  # noqa: E402
+from src.rag.retriever import PineconeRetriever  # noqa: E402
 
 
 def retrieval_metrics(retrieved: list[Any], expected: list[tuple[str, int]], k: int) -> dict[str, float]:
