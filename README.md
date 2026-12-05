@@ -101,7 +101,7 @@ Place your fictional policy PDFs and golden dataset in:
 pip install -r requirements-dev.txt
 python scripts/ingest.py --clear-namespace
 # Optional: upsert comparison namespaces (chunk-400, chunk-800, chunk-1200)
-python scripts/ingest.py --chunk-sizes 400 800 1200 --clear-namespace
+python scripts/ingest.py --chunk-sizes 400 800 1200 --namespace-prefix eval-2026-12 --clear-namespace
 ```
 
 ### 4. Run Tests & Lint
@@ -127,7 +127,7 @@ Open `http://localhost:3000`. Next.js development rewrites proxy `/api/*` reques
 ### 6. Run Evaluations
 ```powershell
 # Component retrieval & generation + chunk experiment
-python eval/component_eval.py --chunk-experiment 400 800 1200
+python eval/component_eval.py --chunk-experiment 400 800 1200 --namespace-prefix eval-2026-12 --output data/benchmarks/chunk-comparison.json
 python eval/component_eval.py
 
 # End-to-end LangGraph evaluation (writes eval/results.md)
