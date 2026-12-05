@@ -77,6 +77,11 @@ jobs:
         env:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
+          DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "45"
+          DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE: "120"
+          DEEPEVAL_RETRY_MAX_ATTEMPTS: "2"
+          DEEPEVAL_RETRY_CAP_SECONDS: "3"
+          DEEPEVAL_VERBOSE_MODE: "1"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
