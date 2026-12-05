@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", type=Path, default=Path("eval/golden_dataset.json"))
     parser.add_argument("--thresholds", type=Path, default=Path("eval/thresholds.json"))
     parser.add_argument("--results-md", type=Path, default=Path("eval/results.md"))
+    parser.add_argument("--results-json", type=Path, default=None, help="Write per-question scores, judge reasons, contexts and run metadata as JSON.")
     parser.add_argument("--subset", type=int, default=None, help="Evaluate a stratified subset of N items.")
     parser.add_argument("--write-results", action="store_true", help="Overwrite eval/results.md.")
     parser.add_argument("--publish-feedback", action="store_true", help="Publish evaluator scores to LangSmith for the Quality & Safety dashboard.")
@@ -90,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
         **{k: [] for k in geval_metrics},
     }
     failed_cases: list[dict[str, Any]] = []
+    case_results: list[dict[str, Any]] = []
+    metric_counts: dict[str, dict[str, int]] = {}
     feedback_client = get_langsmith_client(settings) if args.publish_feedback else None
     feedback_published = 0
     feedback_errors = 0
@@ -108,6 +113,20 @@ def main(argv: list[str] | None = None) -> int:
             retrieval_context=retrieval_texts,
         )
 
+        case_record: dict[str, Any] = {
+            "id": str(item.get("id") or f"item-{len(case_results) + 1}"),
+            "category": category,
+            "question": question,
+            "expected_output": expected_answer,
+            "actual_output": res.answer,
+            "retrieval_context": retrieval_texts,
+            "sources": [
+                {"file": source.file, "page": source.page, "snippet": source.snippet}
+                for source in res.sources
+            ],
+            "metrics": {},
+        }
+
         if category in {"answerable", "multi_doc", "multi-doc"}:
             active_metrics = {
                 **rag_metrics,
@@ -119,9 +138,20 @@ def main(argv: list[str] | None = None) -> int:
 
         for name, metric in active_metrics.items():
             cache_key = EvalCache.make_key(["pipeline", name, question, res.answer, retrieval_texts])
+            was_cached = cache.get(cache_key) is not None
             score, passed, reason = measure_with_retry(
                 metric, test_case, cache=cache, cache_key=cache_key
             )
+            case_record["metrics"][name] = {
+                "score": score,
+                "passed": passed,
+                "threshold": thresholds.get(name),
+                "reason": reason,
+                "cached": was_cached,
+            }
+            metric_counts.setdefault(name, {"evaluated": 0, "passed": 0, "failed": 0})
+            metric_counts[name]["evaluated"] += 1
+            metric_counts[name]["passed" if passed else "failed"] += 1
             metric_scores[name].append(score)
             if feedback_client is not None and res.run_id:
                 feedback_key = {
@@ -141,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             if not passed:
                 failed_cases.append(
                     {
+                        "id": case_record["id"],
                         "category": category,
                         "question": question,
                         "metric": name,
@@ -148,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
                         "reason": reason,
                     }
                 )
+        case_results.append(case_record)
 
     averages = {
         name: round(sum(vals) / len(vals), 4)
@@ -167,19 +199,41 @@ def main(argv: list[str] | None = None) -> int:
             total_items=len(items),
         )
 
-    print(
-        json.dumps(
-            {
-                "evaluated_items": len(items),
-                "averages": averages,
-                "threshold_failures": threshold_failures,
-                "failed_case_count": len(failed_cases),
-                "feedback_published": feedback_published,
-                "feedback_publish_errors": feedback_errors,
-            },
-            indent=2,
+    summary = {
+        "run_metadata": {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "git_commit": os.getenv("GITHUB_SHA"),
+            "dataset_path": str(args.dataset),
+            "dataset_items_evaluated": len(items),
+            "dataset_subset_requested": args.subset,
+            "judge_model": settings.gemini_model,
+            "embedding_model": settings.gemini_embed_model,
+            "pinecone_namespace": settings.pinecone_namespace,
+            "top_k": settings.top_k,
+            "chunk_size": settings.chunk_size,
+            "chunk_overlap": settings.chunk_overlap,
+            "max_context_chunks": settings.max_context_chunks,
+            "max_context_chars": settings.max_context_chars,
+            "similarity_threshold": settings.similarity_threshold,
+        },
+        "averages": averages,
+        "metric_counts": metric_counts,
+        "thresholds": thresholds,
+        "threshold_failures": threshold_failures,
+        "failed_case_count": len({case["id"] for case in failed_cases}),
+        "failed_metric_count": len(failed_cases),
+        "failed_metrics": failed_cases,
+        "feedback_published": feedback_published,
+        "feedback_publish_errors": feedback_errors,
+        "cases": case_results,
+    }
+    if args.results_json:
+        args.results_json.parent.mkdir(parents=True, exist_ok=True)
+        args.results_json.write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
-    )
+    print(json.dumps({key: value for key, value in summary.items() if key not in {"cases", "failed_metrics"}}, indent=2))
     return 1 if threshold_failures else 0
 
 
