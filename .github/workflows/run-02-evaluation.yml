@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - eval/reproducible-runs
+      - eval/run-02-optimized
     paths:
       - "src/rag/**"
       - "eval/**"
@@ -90,8 +91,8 @@ jobs:
           PINECONE_NAMESPACE: brightwave-policies
         run: |
           mkdir -p evaluation-artifacts
-          python eval/pipeline_eval.py \
-            --subset "${{ inputs.subset || '6' }}" \
+          python eval/pipeline_eval.py \\
+            --subset "${{ inputs.subset || '6' }}" \\
             --results-json evaluation-artifacts/run-02-results.json
 
       - name: Upload Run 02 diagnostics
