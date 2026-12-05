@@ -68,7 +68,7 @@ flowchart LR
 
 ## Detailed RAG Evaluation Reports
 
-The end-to-end evaluator can save aggregate metrics plus per-question diagnostics, including the generated answer, retrieved source snippets, each metric score, threshold, pass/fail status, judge reason, cache status, and run configuration metadata:
+The end-to-end evaluator can save aggregate metrics plus per-question diagnostics. The Markdown report helper remains backward-compatible with callers that do not supply per-question records, including the generated answer, retrieved source snippets, each metric score, threshold, pass/fail status, judge reason, cache status, and run configuration metadata:
 
 ```bash
 python eval/pipeline_eval.py --subset 6 \
