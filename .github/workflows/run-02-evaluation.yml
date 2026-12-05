@@ -85,7 +85,7 @@ jobs:
         run: |
           mkdir -p evaluation-artifacts
           python eval/pipeline_eval.py \
-            --subset "${{ inputs.subset }}" \
+            --subset "${{ inputs.subset || '6' }}" \
             --results-json evaluation-artifacts/run-02-results.json
 
       - name: Upload Run 02 diagnostics
