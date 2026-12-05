@@ -1,0 +1,110 @@
+{
+  "title": "Run 01 vs Run 02 Evaluation",
+  "dataset": {
+    "name": "Golden dataset v1",
+    "totalCases": 41,
+    "evaluatedCases": 6,
+    "applicableCasesPerMetric": 3
+  },
+  "optimization": {
+    "id": "H01",
+    "name": "Hybrid retrieval — dense + BM25 + weighted RRF",
+    "details": [
+      "Pinecone dense-vector retrieval supplies semantic candidate rankings.",
+      "A local BM25-style lexical scorer ranks the same candidates using query terms, IDF and document-length normalization.",
+      "Weighted Reciprocal Rank Fusion combines the rankings before the existing context grading, pruning and answer-generation stages."
+    ],
+    "denseWeight": 0.45,
+    "lexicalWeight": 0.55,
+    "rrfConstant": 60,
+    "note": "This is a non-LLM rank-fusion step. Context pruning and balancing were already present in Run 01."
+  },
+  "runs": {
+    "run01": {
+      "label": "Run 01 · Baseline",
+      "runId": "47526770065",
+      "url": "https://github.com/Tarunmakode123/RAG-Chatbot/actions/runs/47526770065",
+      "judgeModel": "gemini-2.5-flash",
+      "embeddingModel": "gemini-embedding-001",
+      "retrieval": "Baseline dense ranking"
+    },
+    "run02": {
+      "label": "Run 02 · Optimized",
+      "runId": "47566991340",
+      "url": "https://github.com/Tarunmakode123/RAG-Chatbot/actions/runs/47566991340",
+      "judgeModel": "gemini-3.5-flash-lite",
+      "embeddingModel": "gemini-embedding-001",
+      "retrieval": "Dense + BM25 weighted RRF"
+    }
+  },
+  "metrics": [
+    {
+      "key": "contextual_recall",
+      "label": "Contextual Recall",
+      "run01": 0.8333,
+      "run02": 0.8333,
+      "threshold": 0.7
+    },
+    {
+      "key": "contextual_precision",
+      "label": "Contextual Precision",
+      "run01": 0.8333,
+      "run02": 0.8333,
+      "threshold": 0.7
+    },
+    {
+      "key": "contextual_relevancy",
+      "label": "Contextual Relevancy",
+      "run01": 0.2861,
+      "run02": 0.4084,
+      "threshold": 0.65
+    },
+    {
+      "key": "faithfulness",
+      "label": "Faithfulness",
+      "run01": 1,
+      "run02": 1,
+      "threshold": 0.8
+    },
+    {
+      "key": "answer_relevancy",
+      "label": "Answer Relevancy",
+      "run01": 0.9167,
+      "run02": 0.9167,
+      "threshold": 0.75
+    },
+    {
+      "key": "policy_correctness",
+      "label": "Policy Correctness",
+      "run01": 0.9667,
+      "run02": 0.9333,
+      "threshold": 0.75
+    },
+    {
+      "key": "citation_quality",
+      "label": "Citation Quality",
+      "run01": 1,
+      "run02": 1,
+      "threshold": 0.75
+    },
+    {
+      "key": "safe_refusal",
+      "label": "Safe Refusal",
+      "run01": 0.8,
+      "run02": 0.8333,
+      "threshold": 0.85
+    }
+  ],
+  "caveats": [
+    "Both runs used the same six-item stratified subset from the 41-case golden dataset; this is not the full-dataset benchmark.",
+    "The judge model changed between runs, from gemini-2.5-flash to gemini-3.5-flash-lite.",
+    "The three custom G-Eval definitions also changed from criteria strings to evaluation_steps for DeepEval compatibility.",
+    "The measured deltas describe these two runs, but do not isolate hybrid retrieval as the sole cause of every score change."
+  ],
+  "source": {
+    "run01Document": "evaluation-study/03-run-01-baseline.md",
+    "run02Document": "evaluation-study/05-run-02-results.md",
+    "comparisonDocument": "evaluation-study/06-run-comparison.md",
+    "run02CiUrl": "https://github.com/Tarunmakode123/RAG-Chatbot/actions/runs/47566991346"
+  }
+}

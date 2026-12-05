@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import httpx
 
-from src.rag.retriever import PineconeRetriever
+from src.rag.models import RetrievedChunk
+from src.rag.retriever import PineconeRetriever, hybrid_rerank
 
 
 def _mock_pinecone_retriever() -> tuple[PineconeRetriever, list[dict[str, object]]]:
@@ -105,3 +106,41 @@ def test_empty_query_returns_no_results() -> None:
     retriever, calls = _mock_pinecone_retriever()
     assert retriever.query_by_vector([], top_k=4) == []
     assert calls == []
+
+
+
+def test_hybrid_rerank_uses_lexical_match_and_preserves_dense_scores() -> None:
+    dense_first = RetrievedChunk(
+        chunk_id="dense",
+        source_file="policy.pdf",
+        page=1,
+        text="General remote work guidance and office expectations.",
+        score=0.91,
+    )
+    lexical_match = RetrievedChunk(
+        chunk_id="lexical",
+        source_file="policy.pdf",
+        page=2,
+        text="VPN access requires multi-factor authentication for remote employees.",
+        score=0.84,
+    )
+
+    ranked = hybrid_rerank(
+        "Is VPN access protected by multi-factor authentication?",
+        [dense_first, lexical_match],
+    )
+
+    assert ranked[0].chunk_id == "lexical"
+    assert ranked[0].score == 0.84
+    assert ranked[1].score == 0.91
+
+
+def test_hybrid_rerank_returns_original_candidates_for_blank_query() -> None:
+    first = RetrievedChunk(
+        chunk_id="a", source_file="policy.pdf", page=1, text="Policy A", score=0.9
+    )
+    second = RetrievedChunk(
+        chunk_id="b", source_file="policy.pdf", page=2, text="Policy B", score=0.8
+    )
+
+    assert hybrid_rerank("", [first, second]) == [first, second]

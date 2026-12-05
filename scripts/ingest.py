@@ -58,6 +58,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--namespace-prefix",
+        default="chunk",
+        help="Prefix for --chunk-sizes namespaces; use a unique prefix to isolate experiments.",
+    )
+    parser.add_argument(
         "--clear-namespace",
         action="store_true",
         help="Delete existing vectors in the target Pinecone namespace before upserting.",
@@ -115,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             if size <= args.chunk_overlap
             else args.chunk_overlap
         )
-        target_ns = f"chunk-{size}" if args.chunk_sizes else args.namespace
+        target_ns = f"{args.namespace_prefix}-{size}" if args.chunk_sizes else args.namespace
         summary = ingest_to_pinecone(
             args.docs_dir,
             api_key=api_key,
