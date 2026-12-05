@@ -171,7 +171,18 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         nargs="+",
         default=None,
-        help="Compare retrieval metrics across Pinecone namespaces chunk-<size> (e.g. 400 800 1200).",
+        help="Compare retrieval metrics across <namespace-prefix>-<size> namespaces.",
+    )
+    parser.add_argument(
+        "--namespace-prefix",
+        default="chunk",
+        help="Namespace prefix used by --chunk-experiment (default: chunk).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional JSON file to save the measured chunk comparison.",
     )
     args = parser.parse_args(argv)
 
@@ -183,13 +194,25 @@ def main(argv: list[str] | None = None) -> int:
         comparison: dict[int, dict[str, float]] = {}
         for size in args.chunk_experiment:
             comparison[size] = evaluate_retriever(
-                namespace=f"chunk-{size}",
+                namespace=f"{args.namespace_prefix}-{size}",
                 items=items,
                 top_k=settings.top_k,
                 thresholds=thresholds.get("retriever", {}),
                 cache=cache,
             )
-        print(json.dumps({"chunk_size_comparison": comparison}, indent=2))
+        report = {
+            "namespace_prefix": args.namespace_prefix,
+            "chunk_sizes": args.chunk_experiment,
+            "items_evaluated": len(_answerable_items(items)),
+            "top_k": settings.top_k,
+            "chunk_size_comparison": comparison,
+        }
+        rendered = json.dumps(report, indent=2)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered + "\\n", encoding="utf-8")
+            print(f"Saved chunk-size comparison -> {args.output}")
+        print(rendered)
         return 0
 
     ret_scores = evaluate_retriever(
