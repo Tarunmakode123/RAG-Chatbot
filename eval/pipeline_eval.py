@@ -80,7 +80,8 @@ def write_results_markdown(
     else:
         for case in failed_cases:
             lines.append(
-                f"- **{case.get('id', 'legacy-case')} [{case['category']}]** `{case['metric']}` "
+                f"- **{case.get('id', 'legacy-case')} [{case['category']}]** "
+                f"`{case['question']}` — failed `{case['metric']}` "
                 f"(score={case['score']:.4f}): {case['reason']}"
             )
     lines.append("")
