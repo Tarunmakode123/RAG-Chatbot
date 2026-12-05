@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = {
         "run_metadata": {
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "timestamp_utc": datetime.now(UTC).isoformat(),
             "git_commit": os.getenv("GITHUB_SHA"),
             "dataset_path": str(args.dataset),
             "dataset_items_evaluated": len(items),
