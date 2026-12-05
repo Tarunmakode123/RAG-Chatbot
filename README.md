@@ -22,7 +22,7 @@ flowchart LR
 
     subgraph Pipeline["Stateless LangGraph Pipeline (src/rag/graph.py)"]
         IG["1. input_guardrail (PII Redact, Length, Injection, Scope)"]
-        RET["2. retrieve (Query Embed + Pinecone Cosine Top-k)"]
+        RET["2. retrieve (Query Embed + Pinecone Top-k + BM25/RRF Hybrid Rerank)"]
         GR["3. grade_context (Similarity Threshold Gate)"]
         GEN["4. generate (Gemini + Untrusted Context Delimiters + Pydantic Retry)"]
         OG["5. output_guardrail (Citation Check, PII Scrub, Leak & Groundedness)"]
@@ -52,15 +52,18 @@ flowchart LR
 2. **Dev vs. Runtime Dependency Split (`requirements.txt` vs. `requirements-dev.txt`)**
    - `requirements.txt` at the repo root holds only production runtime packages (`fastapi`, `langgraph`, `langsmith`, `google-genai`, `httpx`, `pydantic`, `pydantic-settings`, `python-dotenv`).
    - `PyMuPDF`, `numpy`, `deepeval`, `pytest`, `ruff`, and `playwright` stay in `requirements-dev.txt` so Vercel never packages offline tools.
-3. **Per-Page Recursive Character Chunking (800 chars, 150 overlap)**
+3. **Hybrid Retrieval Reranking (Pinecone dense + BM25 lexical via weighted reciprocal-rank fusion)**
+   - Pinecone retrieves the candidate set; a local BM25 pass reranks those candidates using weighted reciprocal-rank fusion. This adds no embedding or LLM API calls and preserves the original dense similarity scores used by the confidence threshold.
+   - Controlled by `ENABLE_HYBRID_RERANK` (default `true`); set it to `false` for a dense-only comparison.
+4. **Per-Page Recursive Character Chunking (800 chars, 150 overlap)**
    - Each PDF page is chunked independently so every chunk belongs to exactly one file and page, preventing cross-page citation drift.
    - `scripts/ingest.py --chunk-sizes 400 800 1200` upserts into separate Pinecone namespaces (`chunk-400`, `chunk-800`, `chunk-1200`) within one free index for retrieval experiments.
-4. **Stateless Multi-Turn Conversation**
+5. **Stateless Multi-Turn Conversation**
    - Vercel serverless functions are stateless, so the React chat widget sends the last 4 turns (`history`) with every `/api/chat` request, and `sanitize_history` trims/redacts PII before prompt assembly.
-5. **Defense-in-Depth Guardrails & LangSmith PII Privacy**
+6. **Defense-in-Depth Guardrails & LangSmith PII Privacy**
    - PII (Aadhaar-like 12-digit IDs, PAN, Indian phone numbers, emails) is redacted **before** calling any LLM, logging JSON, or creating LangSmith spans.
    - LangSmith `Client` is additionally configured with `anonymizer`, `hide_inputs`, and `hide_outputs` hooks, and `flush()` + `wait_for_all_tracers()` run in a `finally:` block so serverless functions never drop traces.
-6. **Offline vs. Online Evaluation**
+7. **Offline vs. Online Evaluation**
    - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge. The required CI gate fails explicitly if Gemini/Pinecone configuration is missing; it never reports a green build after silently skipping evaluation. DeepEval calls are paced and honor Gemini's server-provided retry delay for transient 429 quota responses.
    - **Online evaluation** (`scripts/online_eval.py`, `.github/workflows/online_eval.yml`) monitors live production traces in LangSmith (latency p50/p95, error rate, guardrail block rate, token usage, user thumbs feedback) and runs scheduled **reference-free** DeepEval checks (`Faithfulness`, `Answer Relevancy`) on sampled traces because production queries have no ground-truth `expected_answer`.
 
