@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.rag.analytics import fetch_analytics_snapshot  # noqa: E402
+from src.rag.documents_api import create_documents_router  # noqa: E402
 from src.rag.config import Settings, get_settings  # noqa: E402
 from src.rag.graph import run_pipeline  # noqa: E402
 from src.rag.logging_utils import log_event, submit_langsmith_feedback  # noqa: E402
@@ -98,6 +99,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     application.state.retriever_override = None
     application.state.genai_client_override = None
     application.state.semantic_cache_override = None
+    application.include_router(create_documents_router(settings))
 
     application.add_middleware(
         CORSMiddleware,
