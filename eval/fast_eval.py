@@ -20,17 +20,32 @@ from src.rag.retriever import PineconeRetriever  # noqa: E402
 
 
 def retrieval_metrics(retrieved: list[Any], expected: list[tuple[str, int]], k: int) -> dict[str, float]:
-    """Calculate source-page Hit@K, Recall@K, Precision@K, MRR and NDCG@K."""
-    if not expected:
-        return {"hit_at_k": 1.0, "recall_at_k": 1.0, "precision_at_k": 1.0, "mrr": 1.0, "ndcg_at_k": 1.0}
+    """Calculate ranking metrics over unique source pages, not individual chunks."""
+    if k <= 0:
+        raise ValueError("k must be a positive integer")
 
     relevant = set(expected)
-    ranked = [(str(c.source_file).strip().lower(), int(c.page)) for c in retrieved[:k]]
-    hits = [1 if pair in relevant else 0 for pair in ranked]
-    unique_hits = {pair for pair in ranked if pair in relevant}
+    if not relevant:
+        return {"hit_at_k": 1.0, "recall_at_k": 1.0, "precision_at_k": 1.0, "mrr": 1.0, "ndcg_at_k": 1.0}
+
+    # The golden labels identify source pages. Multiple chunks from one page must
+    # occupy only one rank; retain the first (highest-ranked) occurrence.
+    ranked: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for chunk in retrieved:
+        page = (str(chunk.source_file).strip().lower(), int(chunk.page))
+        if page in seen:
+            continue
+        seen.add(page)
+        ranked.append(page)
+        if len(ranked) == k:
+            break
+
+    hits = [1 if page in relevant else 0 for page in ranked]
+    unique_hits = sum(hits)
     hit = 1.0 if unique_hits else 0.0
-    recall = len(unique_hits) / len(relevant)
-    precision = sum(hits) / k if k else 0.0
+    recall = unique_hits / len(relevant)
+    precision = unique_hits / k
     reciprocal_rank = next((1.0 / (i + 1) for i, value in enumerate(hits) if value), 0.0)
 
     dcg = sum(value / math.log2(i + 2) for i, value in enumerate(hits))
@@ -101,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         "dataset_items_selected": len(items),
         "answerable_items_evaluated": len(answerable),
         "top_k": top_k,
+        "ranking_unit": "unique_source_file_page",
         "namespace": settings.pinecone_namespace,
         "embedding_model": embed_model,
         "metrics": averages,
@@ -109,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             "This suite evaluates retrieval ranking only; it does not measure faithfulness, answer correctness, citation quality, or safe refusal.",
             "Gemini is used only to embed each query. No Gemini generation or LLM-judge calls are made.",
             "Metrics are based on expected source file/page labels and do not assess semantic relevance within a page.",
+            "Repeated chunks from the same source page count as one ranked result; Precision@K uses K as its denominator.",
         ],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
