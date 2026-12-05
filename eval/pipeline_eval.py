@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from eval.metrics import (  # noqa: E402
+    DailyQuotaExceeded,
     EvalCache,
     build_gemini_judge,
     check_thresholds,
@@ -129,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     feedback_errors = 0
 
     total_items = len(items)
+    daily_quota_exhausted = False
 
     def persist_checkpoint() -> None:
         """Persist completed cases/metrics so a later timeout never loses all progress."""
@@ -238,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             active_metrics = {"safe_refusal": geval_metrics["safe_refusal"]}
 
+        # Register the in-progress case before metric scoring so every checkpoint
+        # includes metrics completed earlier in this case.
+        case_results.append(case_record)
+
         for metric_index, (name, metric) in enumerate(active_metrics.items(), start=1):
             print(f"[Run 02] Case {item_index}/{total_items} metric {metric_index}/{len(active_metrics)}: {name}", flush=True)
             metric_started = time.monotonic()
@@ -252,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
                     max_retries=1,
                     sleep_between_calls=0.0,
                 )
-            except Exception as exc:  # noqa: BLE001 - one failed judge must not cancel the full run
+            except Exception as exc:  # noqa: BLE001 - preserve completed scores on provider failures
+                is_daily_quota = isinstance(exc, DailyQuotaExceeded)
                 reason = f"Judge evaluation failed: {type(exc).__name__}: {str(exc)[:300]}"
                 print(
                     f"[Run 02] Metric {name} failed after {time.monotonic() - metric_started:.1f}s: {reason}",
@@ -281,6 +288,14 @@ def main(argv: list[str] | None = None) -> int:
                     "evaluation_error": True,
                 })
                 persist_checkpoint()
+                if is_daily_quota:
+                    daily_quota_exhausted = True
+                    print(
+                        f"[Run 02] Daily Gemini quota exhausted; stopping after checkpoint for case {case_record['id']}.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    break
                 continue
 
             print(f"[Run 02] Metric {name} finished in {time.monotonic() - metric_started:.1f}s (cached={was_cached}, passed={passed})", flush=True)
@@ -333,9 +348,10 @@ def main(argv: list[str] | None = None) -> int:
             # Save each completed metric immediately; a later stuck API call
             # must not erase already-computed evaluation evidence.
             persist_checkpoint()
-        case_results.append(case_record)
         persist_checkpoint()
         print(f"[Run 02] Case {item_index}/{total_items} finished in {time.monotonic() - case_started:.1f}s", flush=True)
+        if daily_quota_exhausted:
+            break
 
     averages = {
         name: round(sum(vals) / len(vals), 4)
@@ -343,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         if vals
     }
     threshold_failures = check_thresholds(averages, thresholds)
+    if daily_quota_exhausted:
+        threshold_failures.append("evaluation_stopped: Gemini daily RPD quota exhausted")
     if evaluation_errors:
         threshold_failures.extend(
             f"evaluation_error: {item}" for item in evaluation_errors
