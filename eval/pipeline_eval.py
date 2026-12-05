@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,7 @@ def write_results_markdown(
     thresholds: dict[str, float],
     failed_cases: list[dict[str, Any]],
     total_items: int,
+    case_results: list[dict[str, Any]] | None = None,
 ) -> None:
     """Write computed evaluation metrics and failed cases to eval/results.md."""
     lines = [
@@ -51,16 +54,38 @@ def write_results_markdown(
         status_str = "PASS" if thresh is None or score >= thresh else "FAIL"
         lines.append(f"| `{metric_name}` | {score:.3f} | {thresh_str} | {status_str} |")
 
-    lines.extend(["", "## Failed Cases", ""])
+    lines.extend(["", "## Per-question diagnostics", ""])
+    for case in case_results or []:
+        lines.extend([
+            f"### {case['id']} — [{case['category']}] {case['question']}",
+            "",
+            f"**Answer:** {case['actual_output']}",
+            "",
+            "| Metric | Score | Threshold | Status | Judge reason |",
+            "| --- | ---: | ---: | --- | --- |",
+        ])
+        for name, detail in case["metrics"].items():
+            threshold = detail.get("threshold")
+            threshold_text = f"{threshold:.2f}" if threshold is not None else "—"
+            status = "PASS" if detail["passed"] else "FAIL"
+            reason = str(detail.get("reason", "")).replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| `{name}` | {detail['score']:.4f} | {threshold_text} | {status} | {reason} |")
+        lines.extend(["", "**Retrieved context:**", ""])
+        lines.extend([f"- {str(context).replace(chr(10), ' ')}" for context in case["retrieval_context"]] or ["- *(No context retrieved)*"])
+        lines.append("")
+
+    lines.extend(["## Failed metric evaluations", ""])
     if not failed_cases:
-        lines.append("No failed cases in this run.")
+        lines.append("No failed metric evaluations in this run.")
     else:
         for case in failed_cases:
             lines.append(
-                f"- **[{case['category']}]** `{case['question']}` — failed `{case['metric']}` "
-                f"(score={case['score']:.2f}): {case['reason']}"
+                f"- **{case.get('id', 'legacy-case')} [{case['category']}]** "
+                f"`{case['question']}` — failed `{case['metric']}` "
+                f"(score={case['score']:.4f}): {case['reason']}"
             )
     lines.append("")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -70,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dataset", type=Path, default=Path("eval/golden_dataset.json"))
     parser.add_argument("--thresholds", type=Path, default=Path("eval/thresholds.json"))
     parser.add_argument("--results-md", type=Path, default=Path("eval/results.md"))
+    parser.add_argument("--results-json", type=Path, default=None, help="Write per-question scores, judge reasons, contexts and run metadata as JSON.")
     parser.add_argument("--subset", type=int, default=None, help="Evaluate a stratified subset of N items.")
     parser.add_argument("--write-results", action="store_true", help="Overwrite eval/results.md.")
     parser.add_argument("--publish-feedback", action="store_true", help="Publish evaluator scores to LangSmith for the Quality & Safety dashboard.")
@@ -90,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         **{k: [] for k in geval_metrics},
     }
     failed_cases: list[dict[str, Any]] = []
+    case_results: list[dict[str, Any]] = []
+    metric_counts: dict[str, dict[str, int]] = {}
     feedback_client = get_langsmith_client(settings) if args.publish_feedback else None
     feedback_published = 0
     feedback_errors = 0
@@ -108,6 +136,20 @@ def main(argv: list[str] | None = None) -> int:
             retrieval_context=retrieval_texts,
         )
 
+        case_record: dict[str, Any] = {
+            "id": str(item.get("id") or f"item-{len(case_results) + 1}"),
+            "category": category,
+            "question": question,
+            "expected_output": expected_answer,
+            "actual_output": res.answer,
+            "retrieval_context": retrieval_texts,
+            "sources": [
+                {"file": source.file, "page": source.page, "snippet": source.snippet}
+                for source in res.sources
+            ],
+            "metrics": {},
+        }
+
         if category in {"answerable", "multi_doc", "multi-doc"}:
             active_metrics = {
                 **rag_metrics,
@@ -119,9 +161,20 @@ def main(argv: list[str] | None = None) -> int:
 
         for name, metric in active_metrics.items():
             cache_key = EvalCache.make_key(["pipeline", name, question, res.answer, retrieval_texts])
+            was_cached = cache.get(cache_key) is not None
             score, passed, reason = measure_with_retry(
                 metric, test_case, cache=cache, cache_key=cache_key
             )
+            case_record["metrics"][name] = {
+                "score": score,
+                "passed": passed,
+                "threshold": thresholds.get(name),
+                "reason": reason,
+                "cached": was_cached,
+            }
+            metric_counts.setdefault(name, {"evaluated": 0, "passed": 0, "failed": 0})
+            metric_counts[name]["evaluated"] += 1
+            metric_counts[name]["passed" if passed else "failed"] += 1
             metric_scores[name].append(score)
             if feedback_client is not None and res.run_id:
                 feedback_key = {
@@ -141,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             if not passed:
                 failed_cases.append(
                     {
+                        "id": case_record["id"],
                         "category": category,
                         "question": question,
                         "metric": name,
@@ -148,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
                         "reason": reason,
                     }
                 )
+        case_results.append(case_record)
 
     averages = {
         name: round(sum(vals) / len(vals), 4)
@@ -165,21 +220,44 @@ def main(argv: list[str] | None = None) -> int:
             thresholds=thresholds,
             failed_cases=failed_cases,
             total_items=len(items),
+            case_results=case_results,
         )
 
-    print(
-        json.dumps(
-            {
-                "evaluated_items": len(items),
-                "averages": averages,
-                "threshold_failures": threshold_failures,
-                "failed_case_count": len(failed_cases),
-                "feedback_published": feedback_published,
-                "feedback_publish_errors": feedback_errors,
-            },
-            indent=2,
+    summary = {
+        "run_metadata": {
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "git_commit": os.getenv("GITHUB_SHA"),
+            "dataset_path": str(args.dataset),
+            "dataset_items_evaluated": len(items),
+            "dataset_subset_requested": args.subset,
+            "judge_model": settings.gemini_model,
+            "embedding_model": settings.gemini_embed_model,
+            "pinecone_namespace": settings.pinecone_namespace,
+            "top_k": settings.top_k,
+            "chunk_size": settings.chunk_size,
+            "chunk_overlap": settings.chunk_overlap,
+            "max_context_chunks": settings.max_context_chunks,
+            "max_context_chars": settings.max_context_chars,
+            "similarity_threshold": settings.similarity_threshold,
+        },
+        "averages": averages,
+        "metric_counts": metric_counts,
+        "thresholds": thresholds,
+        "threshold_failures": threshold_failures,
+        "failed_case_count": len({case["id"] for case in failed_cases}),
+        "failed_metric_count": len(failed_cases),
+        "failed_metrics": failed_cases,
+        "feedback_published": feedback_published,
+        "feedback_publish_errors": feedback_errors,
+        "cases": case_results,
+    }
+    if args.results_json:
+        args.results_json.parent.mkdir(parents=True, exist_ok=True)
+        args.results_json.write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
         )
-    )
+    print(json.dumps({key: value for key, value in summary.items() if key not in {"cases", "failed_metrics"}}, indent=2))
     return 1 if threshold_failures else 0
 
 

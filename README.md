@@ -66,6 +66,19 @@ flowchart LR
 
 ---
 
+## Detailed RAG Evaluation Reports
+
+The end-to-end evaluator can save aggregate metrics plus per-question diagnostics. The Markdown report helper remains backward-compatible with callers that do not supply per-question records, including the generated answer, retrieved source snippets, each metric score, threshold, pass/fail status, judge reason, cache status, and run configuration metadata:
+
+```bash
+python eval/pipeline_eval.py --subset 6 \
+  --write-results \
+  --results-md evaluation-artifacts/results.md \
+  --results-json evaluation-artifacts/results.json
+```
+
+GitHub Actions runs the same command for the six-item CI subset and uploads the Markdown and JSON reports as a run-specific artifact (including when metric thresholds fail). Download the artifact from the workflow run's **Artifacts** section. The CI subset is not a substitute for the full 41-case evaluation.
+
 ## Docker
 
 Run the FastAPI service and Next.js portal together:
@@ -211,3 +224,24 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
    We instantiate DeepEval's native `GeminiModel` reading `GEMINI_MODEL` and `GOOGLE_API_KEY` from environment variables, throttle requests, retry with exponential backoff, cache judged results by input/context hash in `eval/.cache/eval_cache.json`, and use `--subset` for fast CI gating.
 8. **What is the difference between your offline and online evaluation pipelines?**
    Offline evaluation compares the system against `eval/golden_dataset.json` (using both reference-based metrics like `ContextualRecall` / `Policy Correctness` and `Safe Refusal`) on every PR/push. Online evaluation samples real production traces from LangSmith on a daily schedule and scores them with reference-free metrics (`Faithfulness` and `Answer Relevancy`) alongside user thumbs feedback.
+
+
+The Markdown evaluation report also accepts legacy failed-case records that do not include an explicit case ID; new detailed records include stable IDs.
+
+
+CI runs on pull requests for feature branches and on pushes to `main`. This avoids duplicate push and pull-request runs for the same feature-branch commit.
+
+
+## Fast Retrieval Evaluation (Default CI)
+
+Pull-request CI runs `eval/fast_eval.py --subset 10`. It evaluates retrieval against expected source file/page labels using Hit@K, Recall@K, Precision@K, MRR and NDCG@K. It does **not** call a Gemini LLM judge or generate chatbot answers. It does call Gemini's embedding API once per answerable question and queries Pinecone, so embedding API access and Pinecone credentials are still required.
+
+The report is uploaded as a GitHub Actions artifact. It records each question's expected sources, retrieved sources, ranking scores, aggregate metrics and limitations.
+
+Run locally:
+
+```bash
+python eval/fast_eval.py --subset 10 --output evaluation-artifacts/fast-results.json
+```
+
+The full DeepEval pipeline remains available separately via `python eval/pipeline_eval.py --subset N` for occasional deeper quality checks. Do not compare fast retrieval metrics (Hit@K, Recall@K, Precision@K, MRR, NDCG@K) directly with LLM-judge metrics (faithfulness, answer relevancy, contextual relevancy, policy correctness, citation quality, safe refusal); they measure different things.

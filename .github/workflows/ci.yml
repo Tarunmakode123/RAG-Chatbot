@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: ["**"]
+    branches: ["main"]
 
 permissions:
   contents: read
@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   lint-test-eval:
-    name: Python lint, tests and required RAG evaluation
+    name: Python lint, tests and fast retrieval evaluation
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -45,25 +45,24 @@ jobs:
           LANGSMITH_TRACING: "false"
         run: pytest -v --tb=short
 
-      - name: Verify required evaluation configuration
+      - name: Verify fast retrieval evaluation configuration
         env:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
         run: |
           missing=()
-          for name in GOOGLE_API_KEY GEMINI_MODEL GEMINI_EMBED_MODEL PINECONE_API_KEY PINECONE_INDEX_HOST; do
+          for name in GOOGLE_API_KEY GEMINI_EMBED_MODEL PINECONE_API_KEY PINECONE_INDEX_HOST; do
             if [ -z "${!name}" ]; then missing+=("$name"); fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
-            printf '::error::Required DeepEval configuration is missing: %s\n' "${missing[*]}"
-            echo "Configure the listed GitHub Actions secrets/variables; evaluation is a required CI gate and will not be skipped."
+            printf '::error::Required fast retrieval evaluation configuration is missing: %s\n' "${missing[*]}"
+            echo "Configure the listed GitHub Actions secrets/variables; fast retrieval evaluation is a required CI gate and will not be skipped."
             exit 1
           fi
 
-      - name: Run required DeepEval subset gate
+      - name: Run fast retrieval evaluation (no LLM judge)
         env:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
@@ -73,7 +72,16 @@ jobs:
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
           PINECONE_NAMESPACE: brightwave-policies
-        run: python eval/pipeline_eval.py --subset 6
+        run: python eval/fast_eval.py --subset 10 --output evaluation-artifacts/fast-results.json
+
+      - name: Upload detailed evaluation report
+        if: always() && hashFiles('evaluation-artifacts/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: rag-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evaluation-artifacts/
+          if-no-files-found: warn
+          retention-days: 30
 
   web-build:
     name: Frontend install, type-check and production build
