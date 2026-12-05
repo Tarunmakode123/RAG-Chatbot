@@ -1,6 +1,14 @@
 name: Run 02 Evaluation
 
 on:
+  pull_request:
+    branches:
+      - eval/reproducible-runs
+    paths:
+      - "src/rag/**"
+      - "eval/**"
+      - "evaluation-study/**"
+      - ".github/workflows/run-02-evaluation.yml"
   workflow_dispatch:
     inputs:
       subset:
