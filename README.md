@@ -80,7 +80,7 @@ python eval/pipeline_eval.py --subset 6 \
   --results-json evaluation-artifacts/results.json
 ```
 
-GitHub Actions runs the same command for the six-item CI subset and uploads the Markdown and JSON reports as a run-specific artifact (including when metric thresholds fail). Download the artifact from the workflow run's **Artifacts** section. The CI subset is not a substitute for the full 41-case evaluation.
+GitHub Actions runs the same command for the six-item CI subset and uploads the Markdown and JSON reports as a run-specific artifact (including when metric thresholds fail). The Run 02 workflow allows up to 60 minutes, with a 55-minute evaluation-step limit. It prints per-case pipeline and per-metric timings plus retry errors, so slow retrieval or judge calls can be identified. Download the artifact from the workflow run's **Artifacts** section. The CI subset is not a substitute for the full 41-case evaluation.
 
 ## Docker
 
