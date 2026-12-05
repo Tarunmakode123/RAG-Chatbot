@@ -129,7 +129,9 @@ def measure_with_retry(
     last_err: Exception | None = None
     for attempt in range(max_retries):
         try:
+            started = time.monotonic()
             metric.measure(test_case)
+            print(f"[DeepEval] {type(metric).__name__} completed in {time.monotonic() - started:.1f}s", flush=True)
             score = float(getattr(metric, "score", 0.0) or 0.0)
             passed = bool(getattr(metric, "is_successful", lambda score=score: score >= 0.5)())
             reason = str(getattr(metric, "reason", "") or "")
@@ -140,6 +142,7 @@ def measure_with_retry(
             return score, passed, reason
         except Exception as exc:  # noqa: BLE001 - retry Gemini rate limits/transient faults
             last_err = exc
+            print(f"[DeepEval] {type(metric).__name__} attempt {attempt + 1}/{max_retries} failed: {type(exc).__name__}: {exc}", flush=True)
             if attempt < max_retries - 1:
                 # Honor Gemini's server-directed delay for 429 quota responses.
                 message = str(exc)
