@@ -61,7 +61,7 @@ flowchart LR
    - PII (Aadhaar-like 12-digit IDs, PAN, Indian phone numbers, emails) is redacted **before** calling any LLM, logging JSON, or creating LangSmith spans.
    - LangSmith `Client` is additionally configured with `anonymizer`, `hide_inputs`, and `hide_outputs` hooks, and `flush()` + `wait_for_all_tracers()` run in a `finally:` block so serverless functions never drop traces.
 6. **Offline vs. Online Evaluation**
-   - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge. The required CI gate fails explicitly if Gemini/Pinecone configuration is missing; it never reports a green build after silently skipping evaluation.
+   - **Offline evaluation** (`eval/component_eval.py`, `eval/pipeline_eval.py`) runs against the curated `eval/golden_dataset.json` in CI using DeepEval + Gemini-as-judge. The required CI gate fails explicitly if Gemini/Pinecone configuration is missing; it never reports a green build after silently skipping evaluation. DeepEval calls are paced and honor Gemini's server-provided retry delay for transient 429 quota responses.
    - **Online evaluation** (`scripts/online_eval.py`, `.github/workflows/online_eval.yml`) monitors live production traces in LangSmith (latency p50/p95, error rate, guardrail block rate, token usage, user thumbs feedback) and runs scheduled **reference-free** DeepEval checks (`Faithfulness`, `Answer Relevancy`) on sampled traces because production queries have no ground-truth `expected_answer`.
 
 ---
