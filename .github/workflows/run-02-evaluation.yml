@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: run-02-evaluation
+  group: run-02-evaluation-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 jobs:
