@@ -1,0 +1,90 @@
+name: Run 02 Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      subset:
+        description: "Golden dataset subset size (keep at 6 for direct Run 01 comparison)"
+        required: true
+        default: "6"
+        type: choice
+        options:
+          - "6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: run-02-evaluation
+  cancel-in-progress: false
+
+jobs:
+  pipeline-evaluation:
+    name: Six-case DeepEval pipeline evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install evaluation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Restore DeepEval result cache
+        uses: actions/cache@v4
+        with:
+          path: eval/.cache/eval_cache.json
+          key: deepeval-run02-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            deepeval-run02-${{ runner.os }}-
+
+      - name: Validate required API configuration
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
+          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+          PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
+        run: |
+          missing=()
+          for name in GOOGLE_API_KEY GEMINI_MODEL GEMINI_EMBED_MODEL PINECONE_API_KEY PINECONE_INDEX_HOST; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::error::Missing required configuration: %s\\n' "${missing[*]}"
+            exit 1
+          fi
+
+      - name: Run the same six-case DeepEval suite
+        env:
+          APP_ENV: ci
+          LANGSMITH_TRACING: "false"
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_EMBED_MODEL: ${{ vars.GEMINI_EMBED_MODEL }}
+          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+          PINECONE_INDEX_HOST: ${{ secrets.PINECONE_INDEX_HOST }}
+          PINECONE_NAMESPACE: brightwave-policies
+        run: |
+          mkdir -p evaluation-artifacts
+          python eval/pipeline_eval.py \
+            --subset "${{ inputs.subset }}" \
+            --results-json evaluation-artifacts/run-02-results.json
+
+      - name: Upload Run 02 diagnostics
+        if: always() && hashFiles('evaluation-artifacts/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-02-deepeval-${{ github.run_id }}
+          path: evaluation-artifacts/
+          if-no-files-found: warn
+          retention-days: 30
