@@ -116,6 +116,69 @@ def embed_query(
     return vector
 
 
+
+def hybrid_rerank(
+    query: str,
+    chunks: list[RetrievedChunk],
+    *,
+    dense_weight: float = 0.65,
+    lexical_weight: float = 0.35,
+    rrf_constant: int = 60,
+) -> list[RetrievedChunk]:
+    """Fuse Pinecone dense rank with BM25 lexical rank without changing similarity scores."""
+    import math
+    import re
+    from collections import Counter
+
+    if not chunks or not query.strip():
+        return chunks
+    if dense_weight < 0 or lexical_weight < 0 or dense_weight + lexical_weight <= 0:
+        raise ValueError("Reranking weights must be non-negative and have a positive sum.")
+
+    def tokens(value: str) -> list[str]:
+        return re.findall(r"[a-z0-9]+", value.lower())
+
+    query_terms = tokens(query)
+    documents = [tokens(chunk.text) for chunk in chunks]
+    if not query_terms or not any(documents):
+        return chunks
+
+    doc_freq: Counter[str] = Counter()
+    for doc in documents:
+        doc_freq.update(set(doc))
+    total_docs = len(documents)
+    avg_len = sum(map(len, documents)) / max(total_docs, 1)
+    lexical_scores: list[float] = []
+    k1, b = 1.5, 0.75
+    for doc in documents:
+        frequencies = Counter(doc)
+        score = 0.0
+        for term in query_terms:
+            frequency = frequencies.get(term, 0)
+            if not frequency:
+                continue
+            idf = math.log(1 + (total_docs - doc_freq[term] + 0.5) / (doc_freq[term] + 0.5))
+            denominator = frequency + k1 * (1 - b + b * len(doc) / max(avg_len, 1))
+            score += idf * frequency * (k1 + 1) / denominator
+        lexical_scores.append(score)
+
+    dense_order = sorted(range(total_docs), key=lambda idx: chunks[idx].score, reverse=True)
+    lexical_order = sorted(range(total_docs), key=lambda idx: lexical_scores[idx], reverse=True)
+    dense_rank = {idx: rank for rank, idx in enumerate(dense_order, start=1)}
+    lexical_rank = {idx: rank for rank, idx in enumerate(lexical_order, start=1)}
+    weight_total = dense_weight + lexical_weight
+
+    fused = sorted(
+        range(total_docs),
+        key=lambda idx: (
+            dense_weight / weight_total / (rrf_constant + dense_rank[idx])
+            + lexical_weight / weight_total / (rrf_constant + lexical_rank[idx]),
+            chunks[idx].score,
+        ),
+        reverse=True,
+    )
+    return [chunks[idx] for idx in fused]
+
 def prune_and_balance_contexts(
     chunks: list[RetrievedChunk],
     *,
