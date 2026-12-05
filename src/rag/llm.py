@@ -222,7 +222,7 @@ def generate_structured(
 
         client = google_genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(api_version="v1beta"),
+            http_options=types.HttpOptions(api_version="v1beta", timeout=45_000),
         )
 
     last_error: Exception | None = None
