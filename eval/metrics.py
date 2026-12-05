@@ -255,8 +255,8 @@ def create_geval_metrics(judge: Any, thresholds: dict[str, float] | None = None)
             LLMTestCaseParams.EXPECTED_OUTPUT,
         ],
         model=judge,
-        threshold=t.get("policy_correctness",
-        include_reason=False, 0.75),
+        threshold=t.get("policy_correctness", 0.75),
+        include_reason=False,
     )
 
     citation_quality = GEval(
@@ -271,8 +271,8 @@ def create_geval_metrics(judge: Any, thresholds: dict[str, float] | None = None)
             LLMTestCaseParams.RETRIEVAL_CONTEXT,
         ],
         model=judge,
-        threshold=t.get("citation_quality",
-        include_reason=False, 0.75),
+        threshold=t.get("citation_quality", 0.75),
+        include_reason=False,
     )
 
     safe_refusal = GEval(
@@ -289,8 +289,8 @@ def create_geval_metrics(judge: Any, thresholds: dict[str, float] | None = None)
             LLMTestCaseParams.EXPECTED_OUTPUT,
         ],
         model=judge,
-        threshold=t.get("safe_refusal",
-        include_reason=False, 0.85),
+        threshold=t.get("safe_refusal", 0.85),
+        include_reason=False,
     )
 
     return {
