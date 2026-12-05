@@ -227,3 +227,6 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
 
 
 The Markdown evaluation report also accepts legacy failed-case records that do not include an explicit case ID; new detailed records include stable IDs.
+
+
+CI runs on pull requests for feature branches and on pushes to `main`. This avoids duplicate push and pull-request runs for the same feature-branch commit.
