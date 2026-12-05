@@ -7,12 +7,11 @@ import hmac
 import re
 import time
 import uuid
-from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 BUCKET = "rag-documents"
@@ -155,16 +154,19 @@ def create_documents_router(settings: Any) -> APIRouter:
                 )
                 result.raise_for_status()
                 signed = result.json()
-            signed_path = signed.get("url") or signed.get("signedURL")
+            signed_path = signed.get("url") or signed.get("signedURL") or signed.get("signedUrl")
             if not signed_path:
                 raise HTTPException(status_code=502, detail="Storage did not return an upload URL.")
             upload_url = (
                 signed_path if signed_path.startswith("http")
                 else f"{settings.supabase_url.rstrip('/')}/storage/v1{signed_path if signed_path.startswith('/') else '/' + signed_path}"
             )
+            token = signed.get("token")
+            if token and "token=" not in upload_url:
+                upload_url += ("&" if "?" in upload_url else "?") + f"token={quote(str(token), safe='')}"
             return {
                 "upload_url": upload_url,
-                "token": signed.get("token"),
+                "token": token,
                 "storage_path": object_path,
                 "expires_in": 7200,
                 "required_headers": {"Content-Type": payload.mime_type, "x-upsert": "false"},
@@ -199,7 +201,8 @@ def create_documents_router(settings: Any) -> APIRouter:
                     headers=_storage_headers(settings),
                 )
                 info.raise_for_status()
-                stored_size = info.json().get("size")
+                info_body = info.json()
+                stored_size = info_body.get("size") or (info_body.get("metadata") or {}).get("size")
                 if stored_size is not None and int(stored_size) != payload.size_bytes:
                     raise HTTPException(status_code=422, detail="Uploaded file size does not match.")
                 created = client.post(
