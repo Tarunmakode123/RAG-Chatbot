@@ -35,7 +35,7 @@ def write_results_markdown(
     thresholds: dict[str, float],
     failed_cases: list[dict[str, Any]],
     total_items: int,
-    case_results: list[dict[str, Any]],
+    case_results: list[dict[str, Any]] | None = None,
 ) -> None:
     """Write computed evaluation metrics and failed cases to eval/results.md."""
     lines = [
@@ -55,7 +55,7 @@ def write_results_markdown(
         lines.append(f"| `{metric_name}` | {score:.3f} | {thresh_str} | {status_str} |")
 
     lines.extend(["", "## Per-question diagnostics", ""])
-    for case in case_results:
+    for case in case_results or []:
         lines.extend([
             f"### {case['id']} — [{case['category']}] {case['question']}",
             "",
