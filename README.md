@@ -197,3 +197,25 @@ Set these in **Vercel Project Settings -> Environment Variables** (Production):
    We instantiate DeepEval's native `GeminiModel` reading `GEMINI_MODEL` and `GOOGLE_API_KEY` from environment variables, throttle requests, retry with exponential backoff, cache judged results by input/context hash in `eval/.cache/eval_cache.json`, and use `--subset` for fast CI gating.
 8. **What is the difference between your offline and online evaluation pipelines?**
    Offline evaluation compares the system against `eval/golden_dataset.json` (using both reference-based metrics like `ContextualRecall` / `Policy Correctness` and `Safe Refusal`) on every PR/push. Online evaluation samples real production traces from LangSmith on a daily schedule and scores them with reference-free metrics (`Faithfulness` and `Answer Relevancy`) alongside user thumbs feedback.
+
+
+---
+
+## Document Management Foundation (Phase 1)
+
+The document-management work is being delivered in isolated feature branches. The first feature, `feat/document-storage-schema`, establishes the private storage and metadata foundation; it does not yet add upload endpoints or a document-library page.
+
+### Storage design
+- Supabase Storage bucket: `rag-documents` (**private**, never public).
+- Maximum object size: **50 MiB**.
+- Allowed formats: PDF, DOC/DOCX, XLS/XLSX, TXT, Markdown, and CSV.
+- Metadata registry: `public.rag_documents`.
+- SHA-256 checksum is unique when supplied, allowing the API layer to detect duplicate uploads.
+- Document lifecycle states: `uploaded`, `queued`, `processing`, `indexed`, `failed`, and `deleting`.
+- Row-level security is enabled. The migration grants metadata access only to the server-side `service_role`; no browser-facing `anon` or `authenticated` policies are created.
+- The Storage bucket remains private. Browser clients must not receive the Supabase service-role key.
+
+### Apply the migration
+Review and apply `migrations/002_document_storage.sql` to the intended Supabase project using the project's migration workflow. This repository migration is not automatically executed by deployment, and creating it in GitHub does not change the live database.
+
+The next feature branch, `feat/document-management-api`, will add the protected server API that uses the server-only Supabase service-role credentials.
