@@ -205,14 +205,45 @@ def main(argv: list[str] | None = None) -> int:
             metric_started = time.monotonic()
             cache_key = EvalCache.make_key(["pipeline", name, question, res.answer, retrieval_texts])
             was_cached = cache.get(cache_key) is not None
-            score, passed, reason = measure_with_retry(
-                metric,
-                test_case,
-                cache=cache,
-                cache_key=cache_key,
-                max_retries=1,
-                sleep_between_calls=0.0,
-            )
+            try:
+                score, passed, reason = measure_with_retry(
+                    metric,
+                    test_case,
+                    cache=cache,
+                    cache_key=cache_key,
+                    max_retries=1,
+                    sleep_between_calls=0.0,
+                )
+            except Exception as exc:  # noqa: BLE001 - one failed judge must not cancel the full run
+                reason = f"Judge evaluation failed: {type(exc).__name__}: {str(exc)[:300]}"
+                print(
+                    f"[Run 02] Metric {name} failed after {time.monotonic() - metric_started:.1f}s: {reason}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                case_record["metrics"][name] = {
+                    "score": None,
+                    "passed": False,
+                    "threshold": thresholds.get(name),
+                    "reason": reason,
+                    "cached": was_cached,
+                    "evaluation_error": True,
+                }
+                metric_counts.setdefault(name, {"evaluated": 0, "passed": 0, "failed": 0})
+                metric_counts[name]["evaluated"] += 1
+                metric_counts[name]["failed"] += 1
+                failed_cases.append({
+                    "id": case_record["id"],
+                    "category": category,
+                    "question": question,
+                    "metric": name,
+                    "score": 0.0,
+                    "reason": reason,
+                    "evaluation_error": True,
+                })
+                persist_checkpoint()
+                continue
+
             print(f"[Run 02] Metric {name} finished in {time.monotonic() - metric_started:.1f}s (cached={was_cached}, passed={passed})", flush=True)
             case_record["metrics"][name] = {
                 "score": score,
