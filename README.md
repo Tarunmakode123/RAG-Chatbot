@@ -230,3 +230,18 @@ The Markdown evaluation report also accepts legacy failed-case records that do n
 
 
 CI runs on pull requests for feature branches and on pushes to `main`. This avoids duplicate push and pull-request runs for the same feature-branch commit.
+
+
+## Fast Retrieval Evaluation (Default CI)
+
+Pull-request CI runs `eval/fast_eval.py --subset 10`. It evaluates retrieval against expected source file/page labels using Hit@K, Recall@K, Precision@K, MRR and NDCG@K. It does **not** call a Gemini LLM judge or generate chatbot answers. It does call Gemini's embedding API once per answerable question and queries Pinecone, so embedding API access and Pinecone credentials are still required.
+
+The report is uploaded as a GitHub Actions artifact. It records each question's expected sources, retrieved sources, ranking scores, aggregate metrics and limitations.
+
+Run locally:
+
+```bash
+python eval/fast_eval.py --subset 10 --output evaluation-artifacts/fast-results.json
+```
+
+The full DeepEval pipeline remains available separately via `python eval/pipeline_eval.py --subset N` for occasional deeper quality checks. Do not compare fast retrieval metrics (Hit@K, Recall@K, Precision@K, MRR, NDCG@K) directly with LLM-judge metrics (faithfulness, answer relevancy, contextual relevancy, policy correctness, citation quality, safe refusal); they measure different things.
