@@ -124,6 +124,41 @@ def main(argv: list[str] | None = None) -> int:
     feedback_errors = 0
 
     total_items = len(items)
+
+    def persist_checkpoint() -> None:
+        """Persist completed cases/metrics so a later timeout never loses all progress."""
+        if not args.results_json:
+            return
+        checkpoint = {
+            "run_metadata": {
+                "timestamp_utc": datetime.now(UTC).isoformat(),
+                "git_commit": os.getenv("GITHUB_SHA"),
+                "dataset_path": str(args.dataset),
+                "dataset_items_evaluated": len(case_results),
+                "dataset_subset_requested": args.subset,
+                "judge_model": settings.gemini_model,
+                "embedding_model": settings.gemini_embed_model,
+                "pinecone_namespace": settings.pinecone_namespace,
+                "checkpoint": True,
+            },
+            "averages": {
+                name: round(sum(vals) / len(vals), 4)
+                for name, vals in metric_scores.items() if vals
+            },
+            "metric_counts": metric_counts,
+            "thresholds": thresholds,
+            "threshold_failures": [],
+            "failed_case_count": len({case["id"] for case in failed_cases}),
+            "failed_metric_count": len(failed_cases),
+            "failed_metrics": failed_cases,
+            "cases": case_results,
+        }
+        args.results_json.parent.mkdir(parents=True, exist_ok=True)
+        args.results_json.write_text(
+            json.dumps(checkpoint, indent=2, ensure_ascii=False) + "\\n",
+            encoding="utf-8",
+        )
+
     for item_index, item in enumerate(items, start=1):
         case_started = time.monotonic()
         category = str(item.get("category") or item.get("type") or "answerable").lower()
@@ -171,7 +206,12 @@ def main(argv: list[str] | None = None) -> int:
             cache_key = EvalCache.make_key(["pipeline", name, question, res.answer, retrieval_texts])
             was_cached = cache.get(cache_key) is not None
             score, passed, reason = measure_with_retry(
-                metric, test_case, cache=cache, cache_key=cache_key
+                metric,
+                test_case,
+                cache=cache,
+                cache_key=cache_key,
+                max_retries=1,
+                sleep_between_calls=0.0,
             )
             print(f"[Run 02] Metric {name} finished in {time.monotonic() - metric_started:.1f}s (cached={was_cached}, passed={passed})", flush=True)
             case_record["metrics"][name] = {
@@ -211,7 +251,11 @@ def main(argv: list[str] | None = None) -> int:
                         "reason": reason,
                     }
                 )
+            # Save each completed metric immediately; a later stuck API call
+            # must not erase already-computed evaluation evidence.
+            persist_checkpoint()
         case_results.append(case_record)
+        persist_checkpoint()
         print(f"[Run 02] Case {item_index}/{total_items} finished in {time.monotonic() - case_started:.1f}s", flush=True)
 
     averages = {
