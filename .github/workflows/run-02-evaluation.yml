@@ -79,9 +79,9 @@ jobs:
           APP_ENV: ci
           LANGSMITH_TRACING: "false"
           DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE: "45"
-          DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE: "120"
-          DEEPEVAL_RETRY_MAX_ATTEMPTS: "2"
-          DEEPEVAL_RETRY_CAP_SECONDS: "3"
+          DEEPEVAL_PER_TASK_TIMEOUT_SECONDS_OVERRIDE: "60"
+          DEEPEVAL_RETRY_MAX_ATTEMPTS: "1"
+          DEEPEVAL_RETRY_CAP_SECONDS: "0"
           DEEPEVAL_VERBOSE_MODE: "1"
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
@@ -91,8 +91,8 @@ jobs:
           PINECONE_NAMESPACE: brightwave-policies
         run: |
           mkdir -p evaluation-artifacts
-          python eval/pipeline_eval.py \\
-            --subset "${{ inputs.subset || '6' }}" \\
+          python eval/pipeline_eval.py \
+            --subset "${{ inputs.subset || '6' }}" \
             --results-json evaluation-artifacts/run-02-results.json
 
       - name: Upload Run 02 diagnostics
